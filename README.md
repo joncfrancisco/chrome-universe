@@ -35,9 +35,11 @@ Off by default. The extension can copy each auto-save to a private S3 bucket you
 
 1. Create a private bucket in your AWS account with this CORS rule, so the extension can reach it. Requests still need your key:
    `[{"AllowedOrigins": ["chrome-extension://*"], "AllowedMethods": ["GET", "PUT"], "AllowedHeaders": ["*"]}]`
-2. Create an IAM user that can only `s3:GetObject` and `s3:PutObject` on `prun-snapshot.json` in that bucket, with one access key per computer. The extension stores its key unencrypted, so don't use a key that can do more.
+2. Create an IAM user that can only `s3:GetObject` and `s3:PutObject` on `prun-snapshot.json` in that bucket, with one access key per computer. The extension stores its key unencrypted, so don't use a key that can do more than this and the plans below.
 3. On each computer, open the extension popup, expand **Sync to your own AWS bucket**, click **Open in a tab** and enter the bucket and key.
 4. On each computer, run `python3 prun.py cloud` and enter the same details. They are saved in `cloud.json`, which git ignores.
+
+`python3 prun.py plans` keeps your own notes in `plans/` (ignored by git) the same on both computers. Run it before reading and after changing them. It copies whichever side changed, never deletes, and if both changed it saves the bucket's version next to yours to merge. It only looks at files directly in `plans/`. The IAM user also needs `s3:GetObject` and `s3:PutObject` on `plans/*`, and `s3:ListBucket` limited to the prefix `plans/`.
 
 ## Use
 

@@ -17,6 +17,7 @@ Goal: combine public FIO market data with the user's own base data, kept local.
 - v0.5 (2026-12-26): ticker box in the game's footer, part of linked tiles and behind the same setting. Works in the live game (user confirmed 2026-12-26), so the footer class `Frame__foot` is right. Edge cases (half-typed order, two exchanges, bad ticker) were tested on a mock page only.
 - v0.5.1 (2026-12-26): fixed a false "earlier visit" warning after building. Tested in Node and a throwaway Chrome, not yet in the live game.
 - v0.6 (2026-12-26): saves contracts, and `prun.py contracts` lists and prices them. Message names and shapes come from Refined PrUn's source. Tested in a throwaway Chrome with made-up contracts, not yet in the live game. Not known: whether the game sends contracts at start or only when `CONTS` is opened.
+- `prun.py plans` (2026-12-26): syncs private notes in `plans/` with the bucket. Works with the real key from the Mac; conflicts tested against a stand-in. Not run on the PC yet.
 - Browser: Chrome on both Mac and PC.
 - Published at https://github.com/joncfrancisco/chrome-universe (public). Never commit snapshots or anything else about the user's bases.
 
@@ -29,14 +30,14 @@ Goal: combine public FIO market data with the user's own base data, kept local.
 - `extension/cloud.js`: signed S3 upload after each auto-save, off until a key is entered in the popup. Retries every 5 minutes if the bucket can't be reached; a retry never replaces newer data. Uses the bucket's CORS rule, so no extra Chrome permission.
 - `extension/link-tiles.js`: linked trading tiles. Switches tiles through the gear and command input, not by dispatching messages: the socket hook only listens, and dispatching would mean wrapping the game's connection and feeding it fake messages.
 - `extension/popup.*`: load status per base, download, clear.
-- `prun.py`: standard library only. Commands `recipes`, `burn`, `value`, `contracts`, `cloud`. Caches FIO in `.cache/`. Reads the bucket if `cloud.json` exists (git ignores it) and picks the snapshot with the newest `updatedAt`.
+- `prun.py`: standard library only. Commands `recipes`, `burn`, `value`, `contracts`, `cloud`, `plans`. Caches FIO in `.cache/`. Reads the bucket if `cloud.json` exists (git ignores it) and picks the snapshot with the newest `updatedAt`.
 
 Flow: game messages -> extension -> `prun-snapshot*.json` in `~/Downloads` or `snapshots/` -> `prun.py` + FIO prices.
 
 ## Rules
 
 - The extension only listens. Never send, alter or block game traffic, open screens or click anything. One exception, asked for by the user: `link-tiles.js`, which must stay behind its setting (off by default), act only on a real user click or Enter in its ticker box, never touch floating windows, and never fill in or submit an order. Refined PrUn's docs report a hard rule from the game's developers: no automated server requests without a player click. The official terms were not found.
-- Base data stays on the user's machines and in their own private S3 bucket (approved 2026-12-26, only through `cloud.js`). Do not upload it, to FIO or anywhere else, without asking.
+- Base data stays on the user's machines and in their own private S3 bucket (approved 2026-12-26, only through `cloud.js`, and planning notes through `prun.py plans`). Do not upload it, to FIO or anywhere else, without asking.
 - Capture only site, storage, warehouse, workforce, production and contract messages. No chat or account data. Contracts were approved by the user 2026-12-26: keep only open and active ones, with the partner's name and code but no ids, message text or drafts (`slimContract` in `core.js`).
 - Prefer deterministic scripts over model calls.
 

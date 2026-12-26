@@ -2,6 +2,7 @@
 snapshots/
 prun-snapshot*.json
 cloud.json
+plans/
 
 .cache/
 __pycache__/

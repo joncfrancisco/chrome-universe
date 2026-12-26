@@ -4,7 +4,9 @@
   prun.py recipes [--cx CI1] [--building FP] [--top 20]   most profitable recipes
   prun.py burn    [--cx CI1] [--days 7]                   days of supplies left + shopping list
   prun.py value   [--cx CI1]                              what your stock would sell for
+  prun.py contracts [--cx CI1]                            open and active contracts, priced
   prun.py cloud                                           set up reading snapshots from your own S3 bucket
+  prun.py plans                                           sync your notes in plans/ with that bucket
 
 Needs Python 3.9+, no packages. This script never uploads your snapshot.
 """
@@ -28,6 +30,7 @@ CACHE = Path(__file__).resolve().parent / ".cache"
 SNAPSHOTS = [Path.home() / "Downloads", Path(__file__).resolve().parent / "snapshots"]
 CLOUD = Path(__file__).resolve().parent / "cloud.json"  # bucket and key, from `prun.py cloud`; never commit it
 CLOUD_OBJECT = "prun-snapshot.json"
+PLANS = Path(__file__).resolve().parent / "plans"  # private notes, also kept under plans/ in the bucket; never commit them
 DAY_MS = 86_400_000
 REPAIR_DAYS = 90  # assumed time between repairs; cost per day barely depends on it
 MCG_PER_AREA = 4  # foundation material on a normal rocky planet; FIO's building costs leave it out
@@ -63,36 +66,47 @@ def prices(cx):
     return book
 
 
-def signed_get(cfg, now=None):
-    """A GET for the snapshot in S3, signed with AWS Signature Version 4."""
+def signed_request(cfg, method, key, query="", body=b"", headers=None, now=None):
+    """An S3 request signed with AWS Signature Version 4. The key and query must already be URL-safe."""
     host = f"{cfg['bucket']}.s3.{cfg['region']}.amazonaws.com"
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(now))
     scope = f"{stamp[:8]}/{cfg['region']}/s3/aws4_request"
-    empty = hashlib.sha256(b"").hexdigest()
+    digest = hashlib.sha256(body).hexdigest()
     names = "host;x-amz-content-sha256;x-amz-date"
-    request = f"GET\n/{CLOUD_OBJECT}\n\nhost:{host}\nx-amz-content-sha256:{empty}\nx-amz-date:{stamp}\n\n{names}\n{empty}"
-    key = ("AWS4" + cfg["secret_access_key"]).encode()
+    request = f"{method}\n/{key}\n{query}\nhost:{host}\nx-amz-content-sha256:{digest}\nx-amz-date:{stamp}\n\n{names}\n{digest}"
+    secret = ("AWS4" + cfg["secret_access_key"]).encode()
     for part in scope.split("/"):
-        key = hmac.new(key, part.encode(), hashlib.sha256).digest()
+        secret = hmac.new(secret, part.encode(), hashlib.sha256).digest()
     text = f"AWS4-HMAC-SHA256\n{stamp}\n{scope}\n{hashlib.sha256(request.encode()).hexdigest()}"
-    signature = hmac.new(key, text.encode(), hashlib.sha256).hexdigest()
-    return urllib.request.Request(f"https://{host}/{CLOUD_OBJECT}", headers={
-        "x-amz-content-sha256": empty,
+    signature = hmac.new(secret, text.encode(), hashlib.sha256).hexdigest()
+    url = f"https://{host}/{key}" + (f"?{query}" if query else "")
+    return urllib.request.Request(url, method=method, data=body if method == "PUT" else None, headers={
+        **(headers or {}),
+        "x-amz-content-sha256": digest,
         "x-amz-date": stamp,
         "Authorization": f"AWS4-HMAC-SHA256 Credential={cfg['access_key_id']}/{scope}, SignedHeaders={names}, Signature={signature}",
     })
 
 
+def s3(cfg, method, key, **options):
+    """The response body. Raises OSError if the bucket can't be reached, ValueError with S3's reason if it refuses."""
+    try:
+        with urllib.request.urlopen(signed_request(cfg, method, key, **options), timeout=15) as res:
+            return res.read()
+    except urllib.error.HTTPError as err:
+        code = re.search(r"<Code>(\w+)<", err.read().decode("utf-8", "replace"))
+        raise ValueError(code.group(1) if code else f"HTTP {err.code}") from None
+
+
 def cloud_snapshot(cfg):
     """Newest snapshot in the user's bucket. Raises OSError or ValueError with a readable reason."""
     try:
-        with urllib.request.urlopen(signed_get(cfg), timeout=15) as res:
-            return json.load(res)
-    except urllib.error.HTTPError as err:
-        code = re.search(r"<Code>(\w+)<", err.read().decode("utf-8", "replace"))
-        code = code.group(1) if code else f"HTTP {err.code}"
+        return json.loads(s3(cfg, "GET", CLOUD_OBJECT))
+    except ValueError as err:
         # The key can't list the bucket, so S3 says AccessDenied when the file isn't there yet.
-        raise ValueError("nothing uploaded yet, or the key isn't allowed" if code == "AccessDenied" else code) from None
+        if str(err) == "AccessDenied":
+            raise ValueError("nothing uploaded yet, or the key isn't allowed") from None
+        raise
 
 
 def load_snapshot(path):
@@ -138,6 +152,63 @@ def cmd_cloud(args):
         print(f"It works: the snapshot in your bucket is {hours:.1f} hours old.")
     except (OSError, ValueError, KeyError) as err:
         sys.exit(f"Could not read a snapshot: {err}.")
+
+
+def cmd_plans(args):
+    """Copies plans/ to and from the bucket, whichever side changed since the last sync. Never deletes, never picks a winner."""
+    if not CLOUD.exists():
+        sys.exit("No bucket set up on this computer. Run `prun.py cloud` first.")
+    md5 = lambda data: hashlib.md5(data).hexdigest()  # what S3 reports as the ETag of a plain upload
+    plain = re.compile(r"\w[\w.-]*", re.ASCII)
+    PLANS.mkdir(exist_ok=True)
+    state = PLANS / ".sync.json"  # checksum of each file when both sides last agreed
+    try:
+        cfg = json.loads(CLOUD.read_text("utf-8"))
+        base = json.loads(state.read_text("utf-8")) if state.exists() else {}
+        listing = s3(cfg, "GET", "", query="list-type=2&prefix=plans%2F").decode("utf-8")
+        there = {k: tag for k, tag in re.findall(r"<Key>plans/([^<]+)</Key>.*?<ETag>(?:&quot;|\")(\w+)", listing, re.S)
+                 if plain.fullmatch(k)}
+        names = {f.name for f in PLANS.iterdir() if f.is_file() and ".bucket." not in f.name and not f.name.startswith(".")}
+        failed = False
+        for name in sorted(names | set(there)):
+            file = PLANS / name
+            copy = file.with_name(f"{file.stem}.bucket{file.suffix or '.txt'}")
+            data = file.read_bytes() if file.exists() else None
+            mine, theirs, last = data is not None and md5(data), there.get(name), base.get(name)
+            if not plain.fullmatch(name):
+                print(f"{name}: skipped, rename it using only letters, digits, dots, dashes and underscores")
+                failed = True
+                continue
+            if copy.exists():
+                print(f"{name}: still waiting. Merge {copy.name} into it, delete {copy.name}, then run this again")
+                failed = True
+                continue
+            if mine == theirs:
+                result = "already the same"
+            elif data is not None and theirs in (None, last):
+                # The condition makes S3 refuse if the other computer uploaded since the listing.
+                s3(cfg, "PUT", f"plans/{name}", body=data, headers={"If-Match": f'"{theirs}"'} if theirs else {"If-None-Match": "*"})
+                result, theirs = "uploaded", mine
+            else:
+                new = s3(cfg, "GET", f"plans/{name}")
+                conflict = data is not None and mine != last
+                target = copy if conflict else file
+                temp = PLANS / f".{name}.part"
+                temp.write_bytes(new)
+                temp.replace(target)
+                theirs = md5(new)
+                result = "downloaded"
+                if conflict:
+                    failed = True
+                    result = f"changed on both sides. Yours is untouched; merge {copy.name} into it, delete {copy.name}, then run this again"
+            print(f"{name}: {result}")
+            base[name] = theirs
+            state.write_text(json.dumps(base, indent=2), "utf-8")
+    except (OSError, ValueError, KeyError) as err:
+        reason = {"AccessDenied": "this key isn't allowed to use plans/", "PreconditionFailed": "the bucket changed meanwhile, run this again"}
+        sys.exit(f"Stopped: {reason.get(str(err), err)}.")
+    if failed:
+        sys.exit(1)
 
 
 # ---------- calculations ----------
@@ -521,6 +592,7 @@ def main():
             s.add_argument("--days", type=float, default=7)
             s.add_argument("--as-saved", action="store_true", help="use stock as saved, without estimating it for now")
     sub.add_parser("cloud").set_defaults(fn=cmd_cloud)
+    sub.add_parser("plans").set_defaults(fn=cmd_plans)
     args = p.parse_args()
     args.fn(args)
 
