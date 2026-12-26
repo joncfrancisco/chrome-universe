@@ -393,6 +393,99 @@ def cmd_burn(args):
     print(f"Total: {total:,.0f}" + (f" (not for sale there: {', '.join(unpriced)})" if unpriced else ""))
 
 
+CURRENCY = {"AI1": "AIC", "CI1": "CIS", "CI2": "CIS", "IC1": "ICA", "NC1": "NCC", "NC2": "NCC"}
+STATUS = {"OPEN": "not accepted yet", "CLOSED": "active", "PARTIALLY_FULFILLED": "active, partly done",
+          "DEADLINE_EXCEEDED": "DEADLINE PASSED"}
+# Goods and money that change hands. Anything else in a contract makes the total unreliable, so it isn't priced.
+PRICED = {"PAYMENT", "PROVISION", "DELIVERY", "PICKUP", "COMEX_PURCHASE_PICKUP", "PROVISION_SHIPMENT", "PICKUP_SHIPMENT",
+          "DELIVERY_SHIPMENT", "REPUTATION"}
+
+
+def contract_value(contract, book, currency):
+    """What is still to come and to give, at bid and ask prices: (get, give, reasons it can't be priced)."""
+    get, give, problems = 0, 0, set()
+    todo = [c for c in contract["conditions"] if c["status"] != "FULFILLED"]
+    supplied = any(c["type"] in ("PROVISION", "DELIVERY") for c in contract["conditions"])
+    for c in todo:
+        mine = c["party"] == contract["party"]
+        goods = c["type"] in ("PROVISION", "DELIVERY")
+        # Faction logistics contracts ask for materials this way. Between players it is cargo that isn't sold.
+        goods = goods or (c["type"] == "PROVISION_SHIPMENT" and mine and contract["partner"].get("countryCode"))
+        collected = c["type"] == "COMEX_PURCHASE_PICKUP" and not supplied
+        if c["type"] not in PRICED:
+            problems.add(c["type"].lower().replace("_", " "))
+        elif c["type"] == "PAYMENT" and c.get("amount"):
+            if c["amount"]["currency"] != currency:
+                problems.add(f"paid in {c['amount']['currency']}")
+            elif mine:
+                give += c["amount"]["amount"]
+            else:
+                get += c["amount"]["amount"]
+        elif (goods or collected) and c.get("quantity"):
+            ticker = c["quantity"]["material"]["ticker"]
+            n = c["quantity"]["amount"] - ((c.get("pickedUp") or {}).get("amount") or 0)
+            giving = mine and not collected
+            price = book.get(ticker, {}).get("Ask" if giving else "Bid")
+            if not price:
+                problems.add(f"no price for {ticker}")
+            elif giving:
+                give += n * price
+            else:
+                get += n * price
+    return get, give, problems
+
+
+def condition_text(c):
+    text = c["type"].lower().replace("_", " ")
+    if c.get("quantity"):
+        text += f" {c['quantity']['amount']:g} {c['quantity']['material']['ticker']}"
+    for key in ("amount", "total"):
+        if c.get(key):
+            text += f" {c[key]['amount']:,.0f} {c[key]['currency']}"
+            break
+    if c.get("weight"):
+        text += f" {c['weight']:,.1f} t, {c.get('volume') or 0:,.1f} m3"
+    if c.get("reputationChange"):
+        text += f" {c['reputationChange']:+g}"
+    if c.get("address"):
+        text += f" at {planet(c['address'])}"
+    if c.get("destination"):
+        text += f" to {planet(c['destination'])}"
+    if c["status"] == "FULFILLED":
+        return text + " (done)"
+    if c.get("deadline"):
+        text += time.strftime(", by %b %d %H:%M", time.localtime(c["deadline"]["timestamp"] / 1000))
+    elif c.get("deadlineDuration"):
+        text += f", within {c['deadlineDuration']['millis'] / DAY_MS:.1f} days"
+    return text + (" (LATE)" if c["status"] == "VIOLATED" else "")
+
+
+def cmd_contracts(args):
+    snap = load_snapshot(args.snapshot)
+    loaded = snap["loadedAt"].get("contracts")
+    if not loaded:
+        sys.exit("No contracts in the snapshot. With extension 0.6.0 or later, reload APEX or open CONTS in the game.")
+    if loaded < (snap["loadedAt"].get("session") or 0):
+        print("Contracts are from an earlier visit and may have changed.\n")
+    contracts = sorted(snap["contracts"].values(), key=lambda c: (c["status"] != "OPEN", c["date"]["timestamp"]))
+    if not contracts:
+        return print("No open or active contracts.")
+    book, currency = prices(args.cx), CURRENCY.get(args.cx)
+    for c in contracts:
+        partner = c["partner"].get("name") or "?"
+        code = c["partner"].get("code") or c["partner"].get("countryCode")
+        print(f"{c['localId']}  {c.get('name') or ''}  with {partner}{f' ({code})' if code else ''}: {STATUS[c['status']]}")
+        for x in sorted(c["conditions"], key=lambda x: x["index"]):
+            print(f"  {'You ' if x['party'] == c['party'] else 'They'}  {condition_text(x)}")
+        get, give, problems = contract_value(c, book, currency)
+        if problems:
+            print(f"  Not priced: {', '.join(sorted(problems))}.")
+        else:
+            print(f"  Still to get {get:,.0f}, still to give {give:,.0f}, difference {get - give:+,.0f} {currency}")
+        print()
+    print(f"Goods you get are at {args.cx} bid, goods you give at {args.cx} ask. Fuel, travel time and penalties are not included.")
+
+
 def cmd_value(args):
     snap, book = load_snapshot(args.snapshot), prices(args.cx)
     where = {k: planet(s["address"]) for k, s in snap["sites"].items()}
@@ -415,7 +508,7 @@ def cmd_value(args):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
-    for name, fn in (("recipes", cmd_recipes), ("burn", cmd_burn), ("value", cmd_value)):
+    for name, fn in (("recipes", cmd_recipes), ("burn", cmd_burn), ("value", cmd_value), ("contracts", cmd_contracts)):
         s = sub.add_parser(name)
         s.set_defaults(fn=fn)
         s.add_argument("--cx", default="CI1", type=str.upper, help="exchange code (default CI1)")

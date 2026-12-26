@@ -9,12 +9,24 @@ globalThis.PrunLocal = (() => {
     warehouses: {}, // by warehouseId
     workforces: {}, // by siteId
     production: {}, // by production line id
-    loadedAt: { session: null, sites: null, stores: null, workforces: {}, production: {} },
+    contracts: {}, // by contract id, open and active ones only
+    loadedAt: { session: null, sites: null, stores: null, contracts: null, workforces: {}, production: {} },
   });
 
   const byId = (items, key) => Object.fromEntries(items.map(x => [x[key], x]));
   // buildOptions is a large catalogue of every building, not your data.
   const slim = ({ buildOptions, ...site }) => site;
+
+  // Contracts involve other players, so keep only what is needed to judge a deal. Finished ones are dropped.
+  const LIVE = ['OPEN', 'CLOSED', 'PARTIALLY_FULFILLED', 'DEADLINE_EXCEEDED']; // CLOSED = accepted by both sides
+  const pick = (from, keys) => Object.fromEntries(keys.filter(k => from[k] != null).map(k => [k, from[k]]));
+  const slimContract = c => ({
+    ...pick(c, ['id', 'localId', 'date', 'party', 'status', 'name', 'contractType', 'dueDate', 'extensionDeadline']),
+    partner: pick(c.partner ?? {}, ['name', 'code', 'countryCode']),
+    conditions: (c.conditions ?? []).map(x =>
+      pick(x, ['id', 'index', 'type', 'party', 'status', 'dependencies', 'deadline', 'deadlineDuration', 'quantity', 'pickedUp',
+        'amount', 'weight', 'volume', 'address', 'destination', 'reputationChange', 'interest', 'repayment', 'total'])),
+  });
 
   function dropLines(s, keep) {
     for (const [id, line] of Object.entries(s.production)) if (!keep(line)) delete s.production[id];
@@ -78,6 +90,15 @@ globalThis.PrunLocal = (() => {
     },
     WAREHOUSE_STORAGE_REMOVED(s, d) {
       delete s.warehouses[d.warehouseId];
+    },
+    CONTRACTS_CONTRACTS(s, d) {
+      s.contracts = byId(d.contracts.filter(c => LIVE.includes(c.status)).map(slimContract), 'id');
+      s.loadedAt.contracts = s.updatedAt;
+    },
+    CONTRACTS_CONTRACT(s, d) {
+      s.contracts ??= {}; // snapshots from before 0.6
+      if (LIVE.includes(d.status)) s.contracts[d.id] = slimContract(d);
+      else delete s.contracts[d.id];
     },
     WORKFORCE_WORKFORCES(s, d) {
       s.workforces[d.siteId] = d.workforces;

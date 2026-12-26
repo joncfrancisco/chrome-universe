@@ -1,6 +1,6 @@
 # PrUn Local
 
-- `extension/` saves your bases, stock, production and workforce as the game loads them. Read-only. Data stays on your computer unless you set up your own bucket (below).
+- `extension/` saves your bases, stock, production, workforce and open contracts as the game loads them. Read-only. Data stays on your computer unless you set up your own bucket (below).
 - `prun.py` combines that snapshot with public FIO prices. Python 3.9+, no packages.
 
 ## Install the extension
@@ -44,14 +44,16 @@ Off by default. The extension can copy each auto-save to a private S3 bucket you
     python3 prun.py recipes --cx CI1 --top 20
     python3 prun.py burn --cx CI1 --days 7
     python3 prun.py value --cx CI1
+    python3 prun.py contracts --cx CI1
 
-`burn` and `value` read the `prun-snapshot*.json` with the newest game data from your Downloads folder, `snapshots/` here, or your bucket if set up.
+`burn`, `value` and `contracts` read the `prun-snapshot*.json` with the newest game data from your Downloads folder, `snapshots/` here, or your bucket if set up.
 
 ## Limits
 
 - Recipe profit includes worker supplies and repairs (every 90 days, rocky planet), but not shipping, fees or housing. It assumes 100% efficiency.
 - `burn` estimates stock for right now by playing your production queue forward from the snapshot. It can't see deliveries, trades or new orders since then. Use `--as-saved` for the stock as saved.
 - `burn` ignores goods on ships in transit.
+- `contracts` compares what is still to get and to give at exchange prices, without fuel or penalties. It doesn't price loans, other currencies or unusual conditions. Contracts include your partners' company names, and they are copied to your bucket if you set one up.
 - FIO prices are crowdsourced and can lag.
 - A game update can change the message format and break the extension.
 

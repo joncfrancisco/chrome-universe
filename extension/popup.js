@@ -33,7 +33,12 @@ async function render() {
     missing ||= have.some(x => x !== true);
     table.append(row('td', [PrunLocal.planetName(site), ...have.map(mark)]));
   }
-  box.append(table, el('p', `Last update: ${new Date(s.updatedAt).toLocaleString()}`));
+  const contracts = age(s.loadedAt.contracts);
+  const count = Object.keys(s.contracts ?? {}).length;
+  box.append(table, contracts
+    ? el('p', `Contracts: ${count} open or active${contracts === 'old' ? ', from an earlier visit' : ''}`)
+    : el('p', 'Contracts: not loaded yet. Reload APEX, or open CONTS in the game.'));
+  box.append(el('p', `Last update: ${new Date(s.updatedAt).toLocaleString()}`));
   if (autosave?.error === 'USER_CANCELED') {
     box.append(el('p', 'Auto-save is off because a save was cancelled. In Chrome settings > Downloads, turn off "Ask where to save each file", then reload this extension.', 'no'));
   } else if (autosave?.error) box.append(el('p', `Auto-save failed: ${autosave.error}`, 'no'));
