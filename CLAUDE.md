@@ -13,6 +13,7 @@ Goal: combine public FIO market data with the user's own base data, kept local.
 - v0.2 (2026-12-25): auto-save and `burn` stock estimate. Auto-save works in the live game; the production estimate matched the real stock exactly after 6.8 hours (ALO, C, O). Worker goods did not move in storage over that time (estimate was 2 lower), so they seem to be taken in batches; timing unknown.
 - v0.3 (2026-12-25): linked trading tiles, off by default. Works in the live game (2026-12-26): all 10 manual tests passed, including `CXL` clicks and a half-typed order surviving. A first live run failed; the likely cause is a tab left open during an extension update, not confirmed.
 - v0.3.1 (2026-12-26): a tab left open during an extension update keeps a disconnected old script that misses setting changes. It now refuses to switch tiles and asks for a reload, and the popup says when no open tab is connected (`ping` to `content.js`). Tested in a throwaway Chrome, not yet in the live game.
+- v0.4 (2026-12-26): optional sync between computers through the user's own private S3 bucket. Signing matches botocore; upload, retry and fallback tested in a throwaway Chrome against a stand-in for S3. Upload works with a real key from the Mac (2026-12-26); reading with `prun.py` and the PC are not checked yet. The user chose AWS over iCloud. Don't write the bucket name or account ID in this public repo.
 - Browser: Chrome on both Mac and PC.
 - Published at https://github.com/joncfrancisco/chrome-universe (public). Never commit snapshots or anything else about the user's bases.
 
@@ -22,16 +23,17 @@ Goal: combine public FIO market data with the user's own base data, kept local.
 - `extension/core.js`: pure reducer, messages -> snapshot. No browser APIs, testable in Node.
 - `extension/content.js`: saves the snapshot to `chrome.storage.local`.
 - `extension/background.js`: auto-saves the snapshot as `prun-snapshot-auto.json` in Chrome's download folder, at most every 5 minutes. Stops if a save dialog is cancelled. Hides Chrome's download pop-up only during its own save (`downloads.ui`) and removes its entry from the download list. Checked in a visible test Chrome (2026-12-26): no pop-up for auto-saves, normal pop-up for other downloads.
+- `extension/cloud.js`: signed S3 upload after each auto-save, off until a key is entered in the popup. Retries every 5 minutes if the bucket can't be reached; a retry never replaces newer data. Uses the bucket's CORS rule, so no extra Chrome permission.
 - `extension/link-tiles.js`: linked trading tiles. Switches tiles through the gear and command input, not by dispatching messages: the socket hook only listens, and dispatching would mean wrapping the game's connection and feeding it fake messages.
 - `extension/popup.*`: load status per base, download, clear.
-- `prun.py`: standard library only. Commands `recipes`, `burn`, `value`. Caches FIO in `.cache/`.
+- `prun.py`: standard library only. Commands `recipes`, `burn`, `value`, `cloud`. Caches FIO in `.cache/`. Reads the bucket if `cloud.json` exists (git ignores it) and picks the snapshot with the newest `updatedAt`.
 
 Flow: game messages -> extension -> `prun-snapshot*.json` in `~/Downloads` or `snapshots/` -> `prun.py` + FIO prices.
 
 ## Rules
 
 - The extension only listens. Never send, alter or block game traffic, open screens or click anything. One exception, asked for by the user: `link-tiles.js`, which must stay behind its setting (off by default), act only on a real user click, never touch floating windows, and never fill in or submit an order. Refined PrUn's docs report a hard rule from the game's developers: no automated server requests without a player click. The official terms were not found.
-- Base data stays on this machine. Do not upload it, to FIO or anywhere else, without asking.
+- Base data stays on the user's machines and in their own private S3 bucket (approved 2026-12-26, only through `cloud.js`). Do not upload it, to FIO or anywhere else, without asking.
 - Capture only site, storage, warehouse, workforce and production messages. No chat, account or contract data.
 - Prefer deterministic scripts over model calls.
 

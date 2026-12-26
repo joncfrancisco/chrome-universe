@@ -59,3 +59,37 @@ chrome.storage.local.get('linkTiles').then(x => ($('link').checked = x.linkTiles
 $('link').onchange = () => chrome.storage.local.set({ linkTiles: $('link').checked });
 chrome.storage.onChanged.addListener(render);
 render();
+
+// ---------- cloud sync ----------
+
+const form = $('cloud');
+async function renderCloud() {
+  const { cloud, cloudLog: log } = await chrome.storage.local.get(['cloud', 'cloudLog']);
+  $('cloudOff').disabled = !cloud;
+  const status = $('cloudStatus');
+  status.className = log?.error && cloud ? 'no' : 'hint';
+  if (!cloud) status.textContent = 'Off.';
+  else if (!log) status.textContent = 'On. Nothing uploaded yet.';
+  else if (log.error) status.textContent = `Upload failed: ${log.error}.${log.retry ? ' Trying again in a few minutes.' : ' Check the bucket and key.'}`;
+  else status.textContent = `On. Uploaded: ${new Date(log.at).toLocaleString()}`;
+}
+chrome.storage.local.get('cloud').then(({ cloud }) => {
+  for (const name of ['bucket', 'region', 'keyId']) if (cloud) form.elements[name].value = cloud[name];
+  $('cloudBox').open = !!cloud || location.hash === '#sync';
+  $('openTab').hidden = location.hash === '#sync';
+});
+form.onsubmit = async e => {
+  e.preventDefault();
+  const cloud = Object.fromEntries([...new FormData(form)].map(([k, v]) => [k, v.trim()]));
+  form.elements.secret.value = '';
+  await chrome.storage.local.remove('cloudLog');
+  await chrome.storage.local.set({ cloud });
+  $('cloudStatus').textContent = 'Uploading...';
+  await PrunCloud.upload();
+};
+$('cloudOff').onclick = async () => {
+  await chrome.storage.local.remove(['cloud', 'cloudLog']);
+  form.reset();
+};
+chrome.storage.onChanged.addListener(renderCloud);
+renderCloud();

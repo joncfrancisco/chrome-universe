@@ -1,6 +1,6 @@
 # PrUn Local
 
-- `extension/` saves your bases, stock, production and workforce as the game loads them. Read-only. Data stays in your browser until you download it.
+- `extension/` saves your bases, stock, production and workforce as the game loads them. Read-only. Data stays on your computer unless you set up your own bucket (below).
 - `prun.py` combines that snapshot with public FIO prices. Python 3.9+, no packages.
 
 ## Install the extension
@@ -27,13 +27,23 @@ change. `CXPO` is left alone, with a notice, if anything is typed in its order f
 One click makes the game load up to three tiles. Refined PrUn's docs report a rule that every action contacting the
 server needs a player click. Whether one click may load three tiles is **not confirmed**, so using this is your call.
 
+## Share between computers (optional)
+
+Off by default. The extension can copy each auto-save to a private S3 bucket you own, and `prun.py` can read it from there.
+
+1. Create a private bucket in your AWS account with this CORS rule, so the extension can reach it. Requests still need your key:
+   `[{"AllowedOrigins": ["chrome-extension://*"], "AllowedMethods": ["GET", "PUT"], "AllowedHeaders": ["*"]}]`
+2. Create an IAM user that can only `s3:GetObject` and `s3:PutObject` on `prun-snapshot.json` in that bucket, with one access key per computer. The extension stores its key unencrypted, so don't use a key that can do more.
+3. On each computer, open the extension popup, expand **Sync to your own AWS bucket**, click **Open in a tab** and enter the bucket and key.
+4. On each computer, run `python3 prun.py cloud` and enter the same details. They are saved in `cloud.json`, which git ignores.
+
 ## Use
 
     python3 prun.py recipes --cx CI1 --top 20
     python3 prun.py burn --cx CI1 --days 7
     python3 prun.py value --cx CI1
 
-`burn` and `value` read the newest `prun-snapshot*.json` in your Downloads folder or in `snapshots/` here.
+`burn` and `value` read the `prun-snapshot*.json` with the newest game data from your Downloads folder, `snapshots/` here, or your bucket if set up.
 
 ## Limits
 

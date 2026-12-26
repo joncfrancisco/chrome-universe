@@ -1,6 +1,7 @@
 # Your base data. Never publish it.
 snapshots/
 prun-snapshot*.json
+cloud.json
 
 .cache/
 __pycache__/

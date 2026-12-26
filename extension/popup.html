@@ -12,6 +12,10 @@
   button.quiet { flex: 0 0 auto; background: #383b3e; color: #ddd; font-weight: 400; }
   button:disabled { opacity: .4; cursor: default; }
   .setting { display: block; margin-top: 14px; cursor: pointer; }
+  details { margin-top: 14px; } summary { cursor: pointer; }
+  .field { display: block; margin-top: 8px; color: #aaa; font-size: 12px; }
+  .field input { width: 100%; box-sizing: border-box; margin-top: 2px; padding: 5px; border: 1px solid #555; border-radius: 4px; background: #2a2d30; color: #ddd; font: inherit; }
+  a { color: #f7a600; }
   .hint { margin: 4px 0 0; color: #999; font-size: 12px; }
 </style>
 <h1>PrUn Local</h1>
@@ -20,5 +24,19 @@
 <div class="row"><button id="download">Download snapshot</button><button id="clear" class="quiet">Clear</button></div>
 <label class="setting"><input type="checkbox" id="link"> Link trading tiles</label>
 <p class="hint">Click a row in a pinned CX tile to switch your pinned CXPC, CXOB and CXPO tiles. Each click makes the game load up to three tiles. It is not confirmed that the game's rules allow this.</p>
+<details id="cloudBox">
+  <summary>Sync to your own AWS bucket</summary>
+  <p class="hint">Optional. Copies your snapshot to your private S3 bucket after each auto-save, so your other computer can read it. The key is stored unencrypted in this browser, so use one that can only reach this file.</p>
+  <p class="hint" id="openTab"><a href="popup.html#sync" target="_blank">Open in a tab</a> to copy your key over. This popup closes when you click elsewhere.</p>
+  <form id="cloud">
+    <label class="field">Bucket <input name="bucket" required pattern="[a-z0-9\-]{3,63}" autocomplete="off" spellcheck="false"></label>
+    <label class="field">Region <input name="region" required pattern="[a-z0-9\-]+" value="us-east-1" autocomplete="off" spellcheck="false"></label>
+    <label class="field">Access key ID <input name="keyId" required pattern="[A-Z0-9]{16,128}" autocomplete="off" spellcheck="false"></label>
+    <label class="field">Secret access key <input name="secret" type="password" required autocomplete="off"></label>
+    <div class="row"><button>Save and upload</button><button type="button" id="cloudOff" class="quiet">Turn off</button></div>
+  </form>
+  <p id="cloudStatus" class="hint"></p>
+</details>
 <script src="core.js"></script>
+<script src="cloud.js"></script>
 <script src="popup.js"></script>

@@ -4,14 +4,21 @@
   prun.py recipes [--cx CI1] [--building FP] [--top 20]   most profitable recipes
   prun.py burn    [--cx CI1] [--days 7]                   days of supplies left + shopping list
   prun.py value   [--cx CI1]                              what your stock would sell for
+  prun.py cloud                                           set up reading snapshots from your own S3 bucket
 
-Needs Python 3.9+, no packages. Your snapshot is only read locally; it is never uploaded.
+Needs Python 3.9+, no packages. This script never uploads your snapshot.
 """
 import argparse
+import getpass
+import hashlib
+import hmac
 import json
 import math
+import os
+import re
 import sys
 import time
+import urllib.error
 import urllib.request
 from collections import defaultdict
 from pathlib import Path
@@ -19,6 +26,8 @@ from pathlib import Path
 FIO = "https://rest.fnar.net"
 CACHE = Path(__file__).resolve().parent / ".cache"
 SNAPSHOTS = [Path.home() / "Downloads", Path(__file__).resolve().parent / "snapshots"]
+CLOUD = Path(__file__).resolve().parent / "cloud.json"  # bucket and key, from `prun.py cloud`; never commit it
+CLOUD_OBJECT = "prun-snapshot.json"
 DAY_MS = 86_400_000
 REPAIR_DAYS = 90  # assumed time between repairs; cost per day barely depends on it
 MCG_PER_AREA = 4  # foundation material on a normal rocky planet; FIO's building costs leave it out
@@ -54,18 +63,81 @@ def prices(cx):
     return book
 
 
+def signed_get(cfg, now=None):
+    """A GET for the snapshot in S3, signed with AWS Signature Version 4."""
+    host = f"{cfg['bucket']}.s3.{cfg['region']}.amazonaws.com"
+    stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(now))
+    scope = f"{stamp[:8]}/{cfg['region']}/s3/aws4_request"
+    empty = hashlib.sha256(b"").hexdigest()
+    names = "host;x-amz-content-sha256;x-amz-date"
+    request = f"GET\n/{CLOUD_OBJECT}\n\nhost:{host}\nx-amz-content-sha256:{empty}\nx-amz-date:{stamp}\n\n{names}\n{empty}"
+    key = ("AWS4" + cfg["secret_access_key"]).encode()
+    for part in scope.split("/"):
+        key = hmac.new(key, part.encode(), hashlib.sha256).digest()
+    text = f"AWS4-HMAC-SHA256\n{stamp}\n{scope}\n{hashlib.sha256(request.encode()).hexdigest()}"
+    signature = hmac.new(key, text.encode(), hashlib.sha256).hexdigest()
+    return urllib.request.Request(f"https://{host}/{CLOUD_OBJECT}", headers={
+        "x-amz-content-sha256": empty,
+        "x-amz-date": stamp,
+        "Authorization": f"AWS4-HMAC-SHA256 Credential={cfg['access_key_id']}/{scope}, SignedHeaders={names}, Signature={signature}",
+    })
+
+
+def cloud_snapshot(cfg):
+    """Newest snapshot in the user's bucket. Raises OSError or ValueError with a readable reason."""
+    try:
+        with urllib.request.urlopen(signed_get(cfg), timeout=15) as res:
+            return json.load(res)
+    except urllib.error.HTTPError as err:
+        code = re.search(r"<Code>(\w+)<", err.read().decode("utf-8", "replace"))
+        code = code.group(1) if code else f"HTTP {err.code}"
+        # The key can't list the bucket, so S3 says AccessDenied when the file isn't there yet.
+        raise ValueError("nothing uploaded yet, or the key isn't allowed" if code == "AccessDenied" else code) from None
+
+
 def load_snapshot(path):
-    if not path:
-        found = [f for folder in SNAPSHOTS for f in folder.glob("prun-snapshot*.json")]
-        if not found:
-            sys.exit("No prun-snapshot*.json in Downloads or snapshots/. Download one from the extension, or pass --snapshot PATH.")
-        path = max(found, key=lambda p: p.stat().st_mtime)
-    snap = json.loads(Path(path).read_text("utf-8"))
-    if snap.get("format") != "prun-local":
-        sys.exit(f"{path} is not a PrUn Local snapshot.")
+    """The given file, or the snapshot with the newest game data from this computer and the user's bucket."""
+    if path:
+        found = [(Path(path).name, json.loads(Path(path).read_text("utf-8")))]
+    else:
+        found = []
+        for file in (f for folder in SNAPSHOTS for f in folder.glob("prun-snapshot*.json")):
+            try:
+                found.append((file.name, json.loads(file.read_text("utf-8"))))
+            except (OSError, ValueError):
+                print(f"Warning: skipped unreadable {file}.", file=sys.stderr)
+        if CLOUD.exists():
+            try:
+                found.append(("from your bucket", cloud_snapshot(json.loads(CLOUD.read_text("utf-8")))))
+            except (OSError, ValueError, KeyError) as err:
+                print(f"Warning: could not read your bucket ({err}). Using this computer's snapshots.", file=sys.stderr)
+    found = [(name, s) for name, s in found if isinstance(s, dict) and s.get("format") == "prun-local" and s.get("updatedAt")]
+    if not found:
+        sys.exit(f"{path} is not a PrUn Local snapshot." if path else
+                 "No prun-snapshot*.json in Downloads or snapshots/. Download one from the extension, or pass --snapshot PATH.")
+    name, snap = max(found, key=lambda x: x[1]["updatedAt"])
     hours = (time.time() * 1000 - snap["updatedAt"]) / 3_600_000
-    print(f"Snapshot: {Path(path).name}, {hours:.1f} hours old\n")
+    print(f"Snapshot: {name}, {hours:.1f} hours old\n")
     return snap
+
+
+def cmd_cloud(args):
+    """Asks for the bucket and key, saves them next to this script and checks them."""
+    cfg = {
+        "bucket": input("Bucket: ").strip(),
+        "region": input("Region [us-east-1]: ").strip() or "us-east-1",
+        "access_key_id": input("Access key ID: ").strip(),
+        "secret_access_key": getpass.getpass("Secret access key (hidden): ").strip(),
+    }
+    CLOUD.touch(mode=0o600)
+    os.chmod(CLOUD, 0o600)
+    CLOUD.write_text(json.dumps(cfg, indent=2), "utf-8")
+    print(f"Saved to {CLOUD.name}. Never share or commit it.")
+    try:
+        hours = (time.time() * 1000 - cloud_snapshot(cfg)["updatedAt"]) / 3_600_000
+        print(f"It works: the snapshot in your bucket is {hours:.1f} hours old.")
+    except (OSError, ValueError, KeyError) as err:
+        sys.exit(f"Could not read a snapshot: {err}.")
 
 
 # ---------- calculations ----------
@@ -352,6 +424,7 @@ def main():
         if name == "burn":
             s.add_argument("--days", type=float, default=7)
             s.add_argument("--as-saved", action="store_true", help="use stock as saved, without estimating it for now")
+    sub.add_parser("cloud").set_defaults(fn=cmd_cloud)
     args = p.parse_args()
     args.fn(args)
 

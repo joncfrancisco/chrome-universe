@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "PrUn Local",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Saves your own Prosperous Universe base data locally. Optional: linked trading tiles.",
   "minimum_chrome_version": "111",
   "browser_specific_settings": { "gecko": { "id": "prun-local@local", "strict_min_version": "128.0" } },

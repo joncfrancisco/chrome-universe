@@ -1,7 +1,10 @@
 // Saves the snapshot to Downloads/prun-snapshot-auto.json while you play, replacing the last copy.
 // Soon after new data arrives, then at most every 5 minutes. Only reads extension storage; never talks to the game.
+// If cloud sync is set up (cloud.js), the same snapshot also goes to your own bucket.
+importScripts('cloud.js');
 const KEY = 'snapshot';
 const LOG = 'autosave'; // { at, updatedAt, id, pending, error }
+const RETRY = 'cloud-retry';
 const MINUTE = 60_000;
 
 const read = async key => (await chrome.storage.local.get(key))[key];
@@ -11,7 +14,7 @@ async function schedule() {
   const log = (await read(LOG)) ?? {};
   if (!Object.keys(snapshot?.sites ?? {}).length || snapshot.updatedAt === log.updatedAt) return;
   // Cancelled: Chrome is set to ask where to save each file. Don't keep opening dialogs; reloading the extension retries.
-  if (log.error === 'USER_CANCELED') return;
+  if (log.error === 'USER_CANCELED' && !(await read('cloud'))) return;
   if (await chrome.alarms.get(LOG)) return;
   chrome.alarms.create(LOG, { when: Math.max(Date.now() + MINUTE, (log.at ?? 0) + 5 * MINUTE) });
 }
@@ -28,7 +31,11 @@ const showDownloads = enabled => chrome.downloads.setUiOptions({ enabled }).catc
 async function save() {
   const { replaceStores, ...snapshot } = (await read(KEY)) ?? {};
   if (!Object.keys(snapshot.sites ?? {}).length) return;
+  upload();
   const log = (await read(LOG)) ?? {};
+  if (log.error === 'USER_CANCELED') {
+    return chrome.storage.local.set({ [LOG]: { ...log, at: Date.now(), updatedAt: snapshot.updatedAt } });
+  }
   const next = { ...log, at: Date.now(), updatedAt: snapshot.updatedAt, error: null };
   await showDownloads(false);
   try {
@@ -45,6 +52,12 @@ async function save() {
   if (!next.pending) return showDownloads(true);
   finish(next.pending);
   setTimeout(showDownloads, 10_000, true); // in case it never finishes
+}
+
+// Tries again later if the bucket could not be reached. A refused key is not retried; the popup shows it.
+async function upload(options) {
+  await PrunCloud.upload(options);
+  if ((await read('cloudLog'))?.retry) chrome.alarms.create(RETRY, { delayInMinutes: 5 });
 }
 
 // Records the result and drops our entry from Chrome's download list (the file stays).
@@ -67,6 +80,7 @@ chrome.storage.onChanged.addListener(changes => {
 });
 chrome.alarms.onAlarm.addListener(alarm => {
   if (alarm.name === LOG) save();
+  if (alarm.name === RETRY) upload({ late: true });
 });
 chrome.downloads.onChanged.addListener(change => {
   if (change.state) finish(change.id);
