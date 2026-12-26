@@ -139,6 +139,8 @@
 
   // One tile at a time. A newer click replaces whatever an older one had not started yet.
   function link(names, parameter) {
+    // After an extension update, this old copy no longer hears about setting changes, so it must not act.
+    if (!chrome.runtime?.id) return show('PrUn Local was updated. Reload APEX to link tiles again.');
     const id = ++latest;
     queue = queue
       .then(async () => {

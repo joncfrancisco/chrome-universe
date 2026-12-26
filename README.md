@@ -14,6 +14,8 @@
 
 ## Linked trading tiles (optional)
 
+After updating the extension, reload APEX. Otherwise the open tab isn't connected and tiles won't follow.
+
 Off by default. Turn on **Link trading tiles** in the extension popup, then on any screen with these tiles pinned:
 
 - Click a material row in a `CX <exchange>` tile: `CXPC`, `CXOB` and `CXPO` switch to that material.

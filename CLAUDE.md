@@ -11,7 +11,8 @@ Goal: combine public FIO market data with the user's own base data, kept local.
 - Extension captured a real base in Chrome (2026-12-25); `burn` and `value` read it with no field mismatches. The user confirmed `burn` matches the game's screens for one small Pioneer base.
 - `recipes` profit now includes worker supplies and repairs (2026-12-25). Checked by hand for SME; Pioneer use matches the game.
 - v0.2 (2026-12-25): auto-save and `burn` stock estimate. Auto-save works in the live game; the production estimate matched the real stock exactly after 6.8 hours (ALO, C, O). Worker goods did not move in storage over that time (estimate was 2 lower), so they seem to be taken in batches; timing unknown.
-- v0.3 (2026-12-25): linked trading tiles, off by default. Tested on a fake React screen built from Refined PrUn's class names, **not yet in the live game**. The CXL row markup is a guess.
+- v0.3 (2026-12-25): linked trading tiles, off by default. Works in the live game (2026-12-26): all 10 manual tests passed, including `CXL` clicks and a half-typed order surviving. A first live run failed; the likely cause is a tab left open during an extension update, not confirmed.
+- v0.3.1 (2026-12-26): a tab left open during an extension update keeps a disconnected old script that misses setting changes. It now refuses to switch tiles and asks for a reload, and the popup says when no open tab is connected (`ping` to `content.js`). Tested in a throwaway Chrome, not yet in the live game.
 - Browser: Chrome on both Mac and PC.
 - Published at https://github.com/joncfrancisco/chrome-universe (public). Never commit snapshots or anything else about the user's bases.
 
@@ -20,7 +21,7 @@ Goal: combine public FIO market data with the user's own base data, kept local.
 - `extension/page-hook.js`: page context. Listens to the game's WebSocket and polling traffic, forwards wanted messages.
 - `extension/core.js`: pure reducer, messages -> snapshot. No browser APIs, testable in Node.
 - `extension/content.js`: saves the snapshot to `chrome.storage.local`.
-- `extension/background.js`: auto-saves the snapshot as `prun-snapshot-auto.json` in Chrome's download folder, at most every 5 minutes. Stops if a save dialog is cancelled. Hides Chrome's download pop-up only during its own save (`downloads.ui`) and removes its entry from the download list.
+- `extension/background.js`: auto-saves the snapshot as `prun-snapshot-auto.json` in Chrome's download folder, at most every 5 minutes. Stops if a save dialog is cancelled. Hides Chrome's download pop-up only during its own save (`downloads.ui`) and removes its entry from the download list. Checked in a visible test Chrome (2026-12-26): no pop-up for auto-saves, normal pop-up for other downloads.
 - `extension/link-tiles.js`: linked trading tiles. Switches tiles through the gear and command input, not by dispatching messages: the socket hook only listens, and dispatching would mean wrapping the game's connection and feeding it fake messages.
 - `extension/popup.*`: load status per base, download, clear.
 - `prun.py`: standard library only. Commands `recipes`, `burn`, `value`. Caches FIO in `.cache/`.

@@ -29,6 +29,12 @@ chrome.storage.local.get(KEY).then(saved => {
   waiting.splice(0).forEach(receive);
 });
 
+// Lets the popup check that an open game tab runs this copy of the extension. After an update, tabs that
+// were already open keep a disconnected old copy, which can't answer.
+chrome.runtime.onMessage.addListener((message, sender, reply) => {
+  if (message === 'ping') reply('pong');
+});
+
 // "Clear" in the popup also has to reset the copy held here.
 chrome.storage.onChanged.addListener(changes => {
   if (changes[KEY] && !changes[KEY].newValue) state = PrunLocal.empty();

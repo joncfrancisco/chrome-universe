@@ -50,6 +50,11 @@ $('clear').onclick = async () => {
   await chrome.storage.local.remove(KEY);
   render();
 };
+// Tab addresses would need another permission, so ask every tab; only a connected game tab answers.
+chrome.tabs.query({}).then(async tabs => {
+  const answers = await Promise.all(tabs.map(x => chrome.tabs.sendMessage(x.id, 'ping').catch(() => undefined)));
+  $('reload').hidden = answers.includes('pong');
+});
 chrome.storage.local.get('linkTiles').then(x => ($('link').checked = x.linkTiles === true));
 $('link').onchange = () => chrome.storage.local.set({ linkTiles: $('link').checked });
 chrome.storage.onChanged.addListener(render);
