@@ -9,7 +9,7 @@ globalThis.PrunLocal = (() => {
     warehouses: {}, // by warehouseId
     workforces: {}, // by siteId
     production: {}, // by production line id
-    loadedAt: { sites: null, stores: null, workforces: {}, production: {} },
+    loadedAt: { session: null, sites: null, stores: null, workforces: {}, production: {} },
   });
 
   const byId = (items, key) => Object.fromEntries(items.map(x => [x[key], x]));
@@ -31,8 +31,10 @@ globalThis.PrunLocal = (() => {
   }
 
   const handlers = {
-    CONNECTED(s) {
+    CONNECTED(s, d, now) {
       s.replaceStores = true;
+      // Changes made while disconnected are missed, so anything loaded before this may be out of date.
+      s.loadedAt.session = now;
     },
     SITE_SITES(s, d) {
       s.sites = byId(d.sites.map(slim), 'siteId');
@@ -121,7 +123,7 @@ globalThis.PrunLocal = (() => {
   function apply(state, type, data, now = Date.now()) {
     if (!Object.hasOwn(handlers, type)) return false;
     if (type !== 'CONNECTED') state.updatedAt = now;
-    handlers[type](state, data);
+    handlers[type](state, data, now);
     return true;
   }
 

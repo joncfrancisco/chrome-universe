@@ -15,6 +15,7 @@ Goal: combine public FIO market data with the user's own base data, kept local.
 - v0.3.1 (2026-12-26): a tab left open during an extension update keeps a disconnected old script that misses setting changes. It now refuses to switch tiles and asks for a reload, and the popup says when no open tab is connected (`ping` to `content.js`). Tested in a throwaway Chrome, not yet in the live game.
 - v0.4 (2026-12-26): optional sync between computers through the user's own private S3 bucket. Signing matches botocore; upload, retry and fallback tested in a throwaway Chrome against a stand-in for S3. Upload works with a real key from the Mac and the PC, and `prun.py` on the PC reads the bucket (2026-12-26). Not checked yet: one computer picking up newer data from the other, and `prun.py` reading on the Mac. The user chose AWS over iCloud. Don't write the bucket name or account ID in this public repo.
 - v0.5 (2026-12-26): ticker box in the game's footer, part of linked tiles and behind the same setting. Works in the live game (user confirmed 2026-12-26), so the footer class `Frame__foot` is right. Edge cases (half-typed order, two exchanges, bad ticker) were tested on a mock page only.
+- v0.5.1 (2026-12-26): fixed a false "earlier visit" warning after building. Tested in Node and a throwaway Chrome, not yet in the live game.
 - Browser: Chrome on both Mac and PC.
 - Published at https://github.com/joncfrancisco/chrome-universe (public). Never commit snapshots or anything else about the user's bases.
 
@@ -50,7 +51,7 @@ Game traffic: Socket.IO. Events are `42["event",{messageType,payload}]`; polling
 
 Burn method (from Refined PrUn): per line, sum(order amount) x capacity / sum(queued order duration). Add workforce `unitsPerInterval` per day. Skip tiers with population <= 1 or capacity 0.
 
-Stock estimate (`project` in `prun.py`): plays each line's queue forward from `updatedAt`. If production data predates the current game session (`loadedAt.production` < `loadedAt.sites`), only worker use is estimated. Assumed, not confirmed in the game: queued orders run in list order, and the first one blocks the rest while its inputs are missing.
+Stock estimate (`project` in `prun.py`): plays each line's queue forward from `updatedAt`. If production data predates the current game session (`loadedAt.production` < `loadedAt.session`, set on each new socket connection; `loadedAt.sites` won't do, because the game resends the site list after a building goes up), only worker use is estimated. Assumed, not confirmed in the game: queued orders run in list order, and the first one blocks the rest while its inputs are missing.
 
 Repair method (from https://pct.fnar.net/building-degradation/): per material, amount - floor(amount x (180 - days) / 180). Only production and resource buildings need repairs. `recipes` assumes a repair every 90 days and 4 MCG per area (rocky planet; checked against one real base).
 

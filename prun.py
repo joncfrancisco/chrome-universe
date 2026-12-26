@@ -271,9 +271,12 @@ def project(lines, workers, have, start, now):
 
 
 def old_production(snap, site_id):
-    """True if the production queue is from an earlier visit than the stock. Sites load once per game start."""
+    """True if the production queue was loaded before the game last connected, so it may have missed changes.
+
+    Snapshots from before 0.5.1 have no session time. The site list is a poor stand-in: building resends it.
+    """
     loaded = snap["loadedAt"]
-    return loaded["production"].get(site_id, 0) < (loaded["sites"] or 0)
+    return loaded["production"].get(site_id, 0) < (loaded.get("session") or loaded["sites"] or 0)
 
 
 def base_burn(snap, site_id, now=None):

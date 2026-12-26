@@ -20,7 +20,9 @@ async function render() {
   }
   // Production and workforce only load when their screens are opened, so they can predate this visit.
   const mark = have => (have ? (have === 'old' ? ['old', 'no'] : ['saved', 'ok']) : ['missing', 'no']);
-  const age = at => at && (at < s.loadedAt.sites ? 'old' : true);
+  // Snapshots from before 0.5.1 have no session time. The site list is a poor stand-in: building resends it.
+  const visit = s.loadedAt.session ?? s.loadedAt.sites;
+  const age = at => at && (at < visit ? 'old' : true);
   const stores = Object.values(s.stores);
   const table = document.createElement('table');
   table.append(row('th', ['Base', 'Stock', 'Production', 'Workforce']));
