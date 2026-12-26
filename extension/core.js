@@ -10,7 +10,8 @@ globalThis.PrunLocal = (() => {
     workforces: {}, // by siteId
     production: {}, // by production line id
     contracts: {}, // by contract id, open and active ones only
-    loadedAt: { session: null, sites: null, stores: null, contracts: null, workforces: {}, production: {} },
+    cash: {}, // amount by currency; never the transactions behind it
+    loadedAt: { session: null, sites: null, stores: null, contracts: null, cash: null, workforces: {}, production: {} },
   });
 
   const byId = (items, key) => Object.fromEntries(items.map(x => [x[key], x]));
@@ -100,6 +101,17 @@ globalThis.PrunLocal = (() => {
       if (LIVE.includes(d.status)) s.contracts[d.id] = slimContract(d);
       else delete s.contracts[d.id];
     },
+    ACCOUNTING_CASH_BALANCES(s, d) {
+      s.cash = Object.fromEntries(d.currencyAccounts.map(x => [x.currencyBalance.currency, x.currencyBalance.amount]));
+      s.loadedAt.cash = s.updatedAt;
+    },
+    // Sent when money moves. Only the new balance is kept. Without a full list first, it would be incomplete.
+    ACCOUNTING_BOOKINGS(s, d) {
+      if (!s.loadedAt.cash) return;
+      for (const x of d.items) {
+        if (x.accountCategory === 'LIQUID_ASSETS' || x.accountType === 1800) s.cash[x.balance.currency] = x.balance.amount;
+      }
+    },
     WORKFORCE_WORKFORCES(s, d) {
       s.workforces[d.siteId] = d.workforces;
       s.loadedAt.workforces[d.siteId] = s.updatedAt;
@@ -148,11 +160,35 @@ globalThis.PrunLocal = (() => {
     return true;
   }
 
+  const planet = site => site.address?.lines?.find(l => l.type === 'PLANET')?.entity;
+
   function planetName(site) {
-    const e = site.address?.lines?.find(l => l.type === 'PLANET')?.entity;
+    const e = planet(site);
     if (!e) return site.siteId;
     return e.name && e.name !== e.naturalId ? `${e.name} (${e.naturalId})` : e.naturalId;
   }
 
-  return { empty, apply, planetName };
+  // The tiles that make the game load everything the snapshot needs, and whether it has. State is 'ok', 'old' or 'missing'.
+  // Old = loaded before the game last connected, so changes may have been missed.
+  function buffers(s) {
+    // Snapshots from before 0.5.1 have no session time. The site list is a poor stand-in: building resends it.
+    const visit = s.loadedAt.session ?? s.loadedAt.sites;
+    const state = at => (!at ? 'missing' : at < visit ? 'old' : 'ok');
+    const bases = Object.values(s.sites).map(site => ({
+      command: `BS ${planet(site)?.naturalId ?? site.siteId}`,
+      name: planetName(site),
+      parts: {
+        production: state(s.loadedAt.production[site.siteId]),
+        workforce: state(s.loadedAt.workforces[site.siteId]),
+        stock: Object.values(s.stores).some(x => x.addressableId === site.siteId) ? 'ok' : 'missing',
+      },
+    }));
+    return [
+      ...bases,
+      { command: 'FINLA', name: 'Your cash', parts: { cash: state(s.loadedAt.cash) } },
+      { command: 'CONTS', name: 'Contracts', parts: { contracts: state(s.loadedAt.contracts) } },
+    ];
+  }
+
+  return { empty, apply, planetName, buffers };
 })();

@@ -2,8 +2,8 @@
 // Never sends, changes or blocks anything: the game developers forbid automated
 // server requests, so keep it that way.
 (() => {
-  const WANTED = /^(SITE_|STORAGE_|WORKFORCE_|PRODUCTION_|WAREHOUSE_|CONTRACTS_CONTRACTS?$)/;
-  const QUICK = /"(SITE_|STORAGE_|WORKFORCE_|PRODUCTION_|WAREHOUSE_|CONTRACTS_CONTRACT|USER_DATA)/;
+  const WANTED = /^(SITE_|STORAGE_|WORKFORCE_|PRODUCTION_|WAREHOUSE_|CONTRACTS_CONTRACTS?$|ACCOUNTING_(CASH_BALANCES|BOOKINGS)$)/;
+  const QUICK = /"(SITE_|STORAGE_|WORKFORCE_|PRODUCTION_|WAREHOUSE_|CONTRACTS_CONTRACT|ACCOUNTING_CASH|ACCOUNTING_BOOKINGS|USER_DATA)/;
   let companyContext;
 
   const post = (type, data) =>

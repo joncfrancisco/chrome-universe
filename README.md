@@ -1,6 +1,6 @@
 # PrUn Local
 
-- `extension/` saves your bases, stock, production, workforce and open contracts as the game loads them. Read-only. Data stays on your computer unless you set up your own bucket (below).
+- `extension/` saves your bases, stock, production, workforce, open contracts and cash balance as the game loads them. Read-only. Data stays on your computer unless you set up your own bucket (below).
 - `prun.py` combines that snapshot with public FIO prices. Python 3.9+, no packages.
 
 ## Install the extension
@@ -8,7 +8,7 @@
 1. Go to `chrome://extensions` and turn on **Developer mode**.
 2. Click **Load unpacked** and pick the `extension` folder.
 3. Reload APEX in the browser (not the Steam client).
-4. Open each base's production and workforce screens once.
+4. In the extension popup, expand **Tiles for your data screen** and make one APEX screen with a `BS <planet>` tile for each base it lists. Cash (`FINLA`) and contracts (`CONTS`) load by themselves, so add those only if the popup says they are missing. Open that screen once each time the game loads. The popup shows anything still missing.
 5. The extension then saves `prun-snapshot-auto.json` to Chrome's download folder by itself, at most every 5 minutes, replacing the last copy. In Chrome settings > Downloads, "Ask where to save each file" must be off.
 6. To save by hand instead, click the extension icon. When nothing says "missing", click **Download snapshot**.
 
@@ -47,8 +47,13 @@ Off by default. The extension can copy each auto-save to a private S3 bucket you
     python3 prun.py burn --cx CI1 --days 7
     python3 prun.py value --cx CI1
     python3 prun.py contracts --cx CI1
+    python3 prun.py trip --cx AI1 --budget 250000
 
-`burn`, `value` and `contracts` read the `prun-snapshot*.json` with the newest game data from your Downloads folder, `snapshots/` here, or your bucket if set up.
+The popup shows the same days left as `burn`, without prices.
+
+`trip` plans one trip to an exchange: supplies for a week (`--days`), plus the new buildings and housing that earn the most within your budget, cargo space and base area. Without `--budget` it uses your saved cash. It only suggests buildings that pay back within 30 days. `--no-build` lists supplies only, `--base` picks a base if you have several, and `--arrive` sets how many days until the goods reach it.
+
+`burn`, `value`, `contracts` and `trip` read the `prun-snapshot*.json` with the newest game data from your Downloads folder, `snapshots/` here, or your bucket if set up.
 
 ## Limits
 
@@ -56,6 +61,8 @@ Off by default. The extension can copy each auto-save to a private S3 bucket you
 - `burn` estimates stock for right now by playing your production queue forward from the snapshot. It can't see deliveries, trades or new orders since then. Use `--as-saved` for the stock as saved.
 - `burn` ignores goods on ships in transit.
 - `contracts` compares what is still to get and to give at exchange prices, without fuel or penalties. It doesn't price loans, other currencies or unusual conditions. Contracts include your partners' company names, and they are copied to your bucket if you set one up.
+- `trip` only considers more of the production buildings a base already runs, on the recipes you queue now, for one base at a time. It leaves out fees, fuel and goods in transit, and warns if the planet needs special building materials.
+- Your cash balance is saved without the transactions behind it, and is copied to your bucket if you set one up.
 - FIO prices are crowdsourced and can lag.
 - A game update can change the message format and break the extension.
 

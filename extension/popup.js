@@ -14,37 +14,62 @@ async function render() {
   $('download').disabled = $('clear').disabled = !s?.updatedAt;
   const box = $('status');
   box.replaceChildren();
+  $('burn').replaceChildren();
+  $('bufferBox').hidden = !sites.length;
   if (!sites.length) {
     box.append(el('p', 'No base data yet. Open or reload APEX with this extension enabled.'));
     return;
   }
-  // Production and workforce only load when their screens are opened, so they can predate this visit.
-  const mark = have => (have ? (have === 'old' ? ['old', 'no'] : ['saved', 'ok']) : ['missing', 'no']);
-  // Snapshots from before 0.5.1 have no session time. The site list is a poor stand-in: building resends it.
-  const visit = s.loadedAt.session ?? s.loadedAt.sites;
-  const age = at => at && (at < visit ? 'old' : true);
-  const stores = Object.values(s.stores);
-  const table = document.createElement('table');
-  table.append(row('th', ['Base', 'Stock', 'Production', 'Workforce']));
-  let missing = false;
-  for (const site of sites) {
-    const id = site.siteId;
-    const have = [stores.some(x => x.addressableId === id), age(s.loadedAt.production[id]), age(s.loadedAt.workforces[id])];
-    missing ||= have.some(x => x !== true);
-    table.append(row('td', [PrunLocal.planetName(site), ...have.map(mark)]));
-  }
-  const contracts = age(s.loadedAt.contracts);
-  const count = Object.keys(s.contracts ?? {}).length;
-  box.append(table, contracts
-    ? el('p', `Contracts: ${count} open or active${contracts === 'old' ? ', from an earlier visit' : ''}`)
-    : el('p', 'Contracts: not loaded yet. Reload APEX, or open CONTS in the game.'));
+  const cash = Object.entries(s.cash ?? {}).filter(([, n]) => n).map(([c, n]) => `${Math.floor(n).toLocaleString()} ${c}`);
+  if (cash.length) box.append(el('p', `Cash: ${cash.join(', ')}`));
+  if (s.loadedAt.contracts) box.append(el('p', `Contracts: ${Object.keys(s.contracts ?? {}).length} open or active`));
   box.append(el('p', `Last update: ${new Date(s.updatedAt).toLocaleString()}`));
   if (autosave?.error === 'USER_CANCELED') {
     box.append(el('p', 'Auto-save is off because a save was cancelled. In Chrome settings > Downloads, turn off "Ask where to save each file", then reload this extension.', 'no'));
   } else if (autosave?.error) box.append(el('p', `Auto-save failed: ${autosave.error}`, 'no'));
   else if (autosave?.id) box.append(el('p', `Auto-saved: ${new Date(autosave.at).toLocaleString()}`));
   else box.append(el('p', 'Auto-save: waiting for the first save.'));
-  if (missing) box.append(el('p', "For anything missing or old, open that base's production or workforce screen in the game.", 'no'));
+  renderBurn(s, sites);
+  renderBuffers(s);
+}
+
+const RESTOCK_DAYS = 7;
+const round = n => (n < 10 ? n.toFixed(1) : Math.round(n).toLocaleString());
+
+function renderBurn(s, sites) {
+  for (const site of sites) {
+    const rows = PrunBurn.base(s, site.siteId, Date.now());
+    if (!rows.length) continue;
+    const table = Object.assign(document.createElement('table'), { className: 'burn' });
+    table.append(row('th', ['Item', 'Per day', 'Left', 'Days', `Buy for ${RESTOCK_DAYS} d`]));
+    for (const x of rows) {
+      const buy = Math.max(0, Math.ceil(RESTOCK_DAYS * x.perDay - x.have));
+      const cls = x.days < 3 ? 'bad' : x.days < RESTOCK_DAYS ? 'no' : 'ok';
+      table.append(row('td', [x.ticker, round(x.perDay), Math.round(x.have).toLocaleString(), [x.days.toFixed(1), cls], buy ? buy.toLocaleString() : '-']));
+    }
+    $('burn').append(el('h2', PrunLocal.planetName(site)), table);
+  }
+  if ($('burn').childElementCount) $('burn').append(el('p', 'Estimated for now. Leaves out goods in transit and anything bought or sold since the last update.', 'hint'));
+}
+
+let opened = false;
+function renderBuffers(s) {
+  const list = PrunLocal.buffers(s);
+  $('buffers').replaceChildren(...list.map(({ command, name, parts }) => {
+    const bad = Object.entries(parts).filter(([, x]) => x !== 'ok');
+    const tr = row('td', [name, bad.length ? [bad.map(([part, x]) => `${part} ${x}`).join(', '), 'no'] : ['saved', 'ok']]);
+    const copy = el('button', 'Copy', 'quiet copy');
+    copy.onclick = () => navigator.clipboard.writeText(command).then(() => (copy.textContent = 'Copied'));
+    const [first, last] = [document.createElement('td'), document.createElement('td')];
+    first.append(el('code', command));
+    last.append(copy);
+    tr.prepend(first);
+    tr.append(last);
+    return tr;
+  }));
+  // Open the list by itself once if something needs loading; after that it stays as you left it.
+  if (!opened && list.some(x => Object.values(x.parts).some(y => y !== 'ok'))) $('bufferBox').open = true;
+  opened = true;
 }
 
 $('download').onclick = async () => {

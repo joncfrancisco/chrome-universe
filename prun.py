@@ -5,6 +5,7 @@
   prun.py burn    [--cx CI1] [--days 7]                   days of supplies left + shopping list
   prun.py value   [--cx CI1]                              what your stock would sell for
   prun.py contracts [--cx CI1]                            open and active contracts, priced
+  prun.py trip    [--cx CI1] [--budget 250000]            what to buy on a trip: supplies, plus buildings that pay off
   prun.py cloud                                           set up reading snapshots from your own S3 bucket
   prun.py plans                                           sync your notes in plans/ with that bucket
 
@@ -14,6 +15,7 @@ import argparse
 import getpass
 import hashlib
 import hmac
+import itertools
 import json
 import math
 import os
@@ -22,7 +24,8 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from collections import defaultdict
+from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 FIO = "https://rest.fnar.net"
@@ -350,41 +353,58 @@ def old_production(snap, site_id):
     return loaded["production"].get(site_id, 0) < (loaded.get("session") or loaded["sites"] or 0)
 
 
-def base_burn(snap, site_id, now=None):
-    """Net use per day and stock, by ticker. Same method as Refined PrUn's XIT BURN.
-
-    With `now` (ms), stock is estimated for that time. Returns (net users, {ticker: (saved, now)} for goods made).
-    """
-    net = defaultdict(float)
-    workers = defaultdict(float)
-    made = set()
-    have = stock(s for s in snap["stores"].values() if s["addressableId"] == site_id)
-    lines = [x for x in snap["production"].values() if x["siteId"] == site_id]
+def queued(snap, line):
+    """The orders that show what a line will keep doing: its queue, or what is running now if the queue is empty."""
     recurring = any(o.get("recurring") for x in snap["production"].values() for o in x["orders"])
-    for line in lines:
-        # The queue shows what the line will keep doing; if it is empty, use what is running now.
-        orders = [o for o in line["orders"] if not o.get("started") and (o.get("recurring") or not recurring)]
-        orders = orders or [o for o in line["orders"] if o.get("started") and not o.get("halted")]
-        orders = [o for o in orders if (o.get("duration") or {}).get("millis")]
-        days = sum(o["duration"]["millis"] for o in orders) / DAY_MS
-        for o in orders:
-            for x in o["inputs"]:
-                net[x["material"]["ticker"]] -= x["amount"] * line["capacity"] / days
-            for x in o["outputs"]:
-                net[x["material"]["ticker"]] += x["amount"] * line["capacity"] / days
-                made.add(x["material"]["ticker"])
+    orders = [o for o in line["orders"] if not o.get("started") and (o.get("recurring") or not recurring)]
+    orders = orders or [o for o in line["orders"] if o.get("started") and not o.get("halted")]
+    return [o for o in orders if (o.get("duration") or {}).get("millis")]
+
+
+def slot_rates(orders):
+    """Net goods per day for one building working through these orders, at the line's current efficiency."""
+    net = defaultdict(float)
+    days = sum(o["duration"]["millis"] for o in orders) / DAY_MS
+    for o in orders:
+        for x in o["inputs"]:
+            net[x["material"]["ticker"]] -= x["amount"] / days
+        for x in o["outputs"]:
+            net[x["material"]["ticker"]] += x["amount"] / days
+    return net
+
+
+def base_stock(snap, site_id, when=None):
+    """Stock by ticker as saved, and estimated for `when` (ms). Includes supplies already handed to workers."""
+    have = stock(s for s in snap["stores"].values() if s["addressableId"] == site_id)
+    workers = defaultdict(float)
     for tier in snap["workforces"].get(site_id, []):
         if tier["population"] <= 1 or tier["capacity"] == 0:
             continue
         for need in tier["needs"]:
-            ticker = need["material"]["ticker"]
-            net[ticker] -= need["unitsPerInterval"]
-            workers[ticker] += need["unitsPerInterval"]
-            have[ticker] += need.get("remainingAllocation") or 0
+            workers[need["material"]["ticker"]] += need["unitsPerInterval"]
+            have[need["material"]["ticker"]] += need.get("remainingAllocation") or 0
     # Stock is live while the game is open, so it is as of the last message of any kind.
     # An old queue can't be lined up with newer stock, so then only worker use is estimated.
-    playable = [] if old_production(snap, site_id) else lines
-    est = project(playable, workers, have, snap["updatedAt"], now) if now else have
+    lines = [] if old_production(snap, site_id) else [x for x in snap["production"].values() if x["siteId"] == site_id]
+    return have, project(lines, workers, have, snap["updatedAt"], when) if when else have, workers
+
+
+def base_burn(snap, site_id, now=None):
+    """Net use per day and stock, by ticker. Same method as Refined PrUn's XIT BURN, and as extension/burn.js.
+
+    With `now` (ms), stock is estimated for that time. Returns (net users, {ticker: (saved, now)} for goods made).
+    """
+    have, est, workers = base_stock(snap, site_id, now)
+    net = defaultdict(float)
+    made = set()
+    for line in snap["production"].values():
+        if line["siteId"] == site_id:
+            orders = queued(snap, line)
+            made |= {x["material"]["ticker"] for o in orders for x in o["outputs"]}
+            for ticker, n in slot_rates(orders).items():
+                net[ticker] += n * line["capacity"]
+    for ticker, n in workers.items():
+        net[ticker] -= n
     users = [
         {"ticker": t, "per_day": -n, "saved": have[t], "have": est[t], "days": est[t] / -n}
         for t, n in net.items() if n < -0.01
@@ -393,7 +413,98 @@ def base_burn(snap, site_id, now=None):
     return users, {t: (have[t], est[t]) for t in sorted(made - used)}
 
 
+# ---------- trip planner ----------
+
+LEVELS = ["PIONEER", "SETTLER", "TECHNICIAN", "ENGINEER", "SCIENTIST"]
+HOUSING = dict(zip(LEVELS, ["HB1", "HB2", "HB3", "HB4", "HB5"]))  # 100 workers each
+PAYBACK_DAYS = 30  # a building must earn back its cost within this time to be suggested
+MAX_NEW = 8  # most new buildings of one kind to consider
+
+
+def purchase(orders, n):
+    """(cost, highest price paid) for n units from an exchange's sell orders, or None if it doesn't have that many."""
+    cost = 0
+    for o in sorted(orders, key=lambda o: o["ItemCost"]):
+        take = n if o["ItemCount"] is None else min(n, o["ItemCount"])  # None = the market maker, unlimited
+        cost += take * o["ItemCost"]
+        n -= take
+        if n <= 0:
+            return cost, o["ItemCost"]
+    return None
+
+
+def base_model(snap, site_id, buildings, needs):
+    """What one more building of each kind at this base would use, make and employ."""
+    site = snap["sites"][site_id]
+    tickers = {p["module"]["reactorName"]: p["module"]["reactorTicker"] for p in site["platforms"]}
+    kinds = {}
+    for line in snap["production"].values():
+        ticker = tickers.get(line["type"])
+        orders = queued(snap, line) if line["siteId"] == site_id else []
+        if not orders or not ticker or not line["efficiency"]:
+            continue
+        jobs = {level: buildings[ticker][level.capitalize() + "s"] for level in LEVELS}
+        jobs = {level: n for level, n in jobs.items() if n}
+        eff = {w["level"]: w["efficiency"] for w in line["workforces"]}
+        staffed = sum(eff.get(level, 0) * n for level, n in jobs.items()) / sum(jobs.values())
+        # Rates if every job were filled and every worker supplied. Experts, programs and wear stay as they are.
+        kinds[ticker] = {"count": line["capacity"], "jobs": jobs,
+                         "rates": {t: n / staffed for t, n in slot_rates(orders).items()} if staffed else {}}
+    return {
+        "kinds": kinds,
+        "area": site["area"] - sum(p["area"] for p in site["platforms"]),
+        "room": {tier["level"]: tier["capacity"] for tier in snap["workforces"].get(site_id, [])},
+        "needs": {n["WorkforceType"]: {x["MaterialTicker"]: x["Amount"] / 100 for x in n["Needs"]} for n in needs},
+    }
+
+
+def base_day(model, extra, bid, ask, repairs):
+    """(profit per day, net goods per day, share of jobs filled) with `extra` {building ticker: number} added.
+
+    Goods the base makes and also uses count only as far as they are used: a surplus isn't counted as sold.
+    """
+    count = {t: k["count"] + extra.get(t, 0) for t, k in model["kinds"].items()}
+    jobs = {level: sum(count[t] * k["jobs"].get(level, 0) for t, k in model["kinds"].items()) for level in LEVELS}
+    room = {level: model["room"].get(level, 0) + 100 * extra.get(HOUSING[level], 0) for level in LEVELS}
+    filled = {level: min(1, room[level] / n) for level, n in jobs.items() if n}
+    net, inputs = defaultdict(float), set()
+    for ticker, k in model["kinds"].items():
+        staffed = sum(filled[level] * n for level, n in k["jobs"].items()) / sum(k["jobs"].values())
+        for good, n in k["rates"].items():
+            net[good] += n * count[ticker] * staffed
+            if n < 0:
+                inputs.add(good)
+    for level, share in filled.items():
+        for good, n in model["needs"][level].items():
+            net[good] -= n * jobs[level] * share
+            inputs.add(good)
+    profit = sum(n * ask(t) if n < 0 else 0 if t in inputs else n * bid(t) for t, n in net.items())
+    profit -= sum(repairs[t] * n for t, n in count.items())
+    total = sum(jobs.values())
+    return profit, net, sum(filled[x] * jobs[x] for x in filled) / total if total else 1
+
+
+def trip_options(model, materials):
+    """Every mix of new buildings that fits the area, each with the housing it needs or less."""
+    kinds = list(model["kinds"])
+    area = lambda extra: sum(materials[t]["area"] * n for t, n in extra.items())
+    for numbers in itertools.product(range(MAX_NEW + 1), repeat=len(kinds)):
+        extra = {t: n for t, n in zip(kinds, numbers) if n}
+        if area(extra) > model["area"]:
+            continue
+        beds = []
+        for level in LEVELS:
+            jobs = sum((k["count"] + extra.get(t, 0)) * k["jobs"].get(level, 0) for t, k in model["kinds"].items())
+            beds.append(range(max(0, math.ceil((jobs - model["room"].get(level, 0)) / 100)) + 1))
+        for blocks in itertools.product(*beds):
+            full = {**extra, **{HOUSING[level]: n for level, n in zip(LEVELS, blocks) if n}}
+            if area(full) <= model["area"]:
+                yield full
+
+
 # ---------- output ----------
+
+CURRENCY = {"AI1": "AIC", "CI1": "CIS", "CI2": "CIS", "IC1": "ICA", "NC1": "NCC", "NC2": "NCC"}
 
 def table(head, rows):
     rows = [[str(c) for c in r] for r in rows]
@@ -429,10 +540,10 @@ def cmd_burn(args):
         if not any(s["addressableId"] == site_id for s in snap["stores"].values()):
             missing.append("stock")
         if missing:
-            print(f"  INCOMPLETE, no {' or '.join(missing)} data. Open those screens in the game and download again.")
+            print(f"  INCOMPLETE, no {' or '.join(missing)} data. Open its BS tile in the game and download again.")
         if now and "production" not in missing and old_production(snap, site_id):
             print("  Production data is from an earlier visit, so only worker use is estimated since the snapshot."
-                  "\n  Open this base's production screen in the game for a full estimate.")
+                  "\n  Open this base's BS tile in the game for a full estimate.")
         users, made = base_burn(snap, site_id, now)
         rows = sorted(users, key=lambda x: x["days"])
         if rows and now:
@@ -464,7 +575,6 @@ def cmd_burn(args):
     print(f"Total: {total:,.0f}" + (f" (not for sale there: {', '.join(unpriced)})" if unpriced else ""))
 
 
-CURRENCY = {"AI1": "AIC", "CI1": "CIS", "CI2": "CIS", "IC1": "ICA", "NC1": "NCC", "NC2": "NCC"}
 STATUS = {"OPEN": "not accepted yet", "CLOSED": "active", "PARTIALLY_FULFILLED": "active, partly done",
           "DEADLINE_EXCEEDED": "DEADLINE PASSED"}
 # Goods and money that change hands. Anything else in a contract makes the total unreliable, so it isn't priced.
@@ -576,10 +686,138 @@ def cmd_value(args):
     print(f"Total: {sum(v for _, v in rows):,.0f} at {args.cx} bid prices, ignoring order depth.")
 
 
+def cmd_trip(args):
+    snap, currency = load_snapshot(args.snapshot), CURRENCY.get(args.cx)
+    sites = [k for k, s in snap["sites"].items() if args.base.lower() in planet(s["address"]).lower()]
+    if len(sites) != 1:
+        sys.exit("Pick one base with --base: " + ", ".join(planet(s["address"]) for s in snap["sites"].values()))
+    site_id, loaded = sites[0], snap["loadedAt"]
+    site = snap["sites"][site_id]
+    if any(site_id not in loaded[k] for k in ("production", "workforces")):
+        sys.exit("No production or workforce data for that base. Open its BS tile in the game first.")
+    if old_production(snap, site_id):
+        # Building since then makes the plan wrong, not just less exact: it would count too few buildings and jobs.
+        built = Counter(p["module"]["reactorName"] for p in site["platforms"])
+        if any(built[x["type"]] != x["capacity"] for x in snap["production"].values() if x["siteId"] == site_id):
+            sys.exit("You have built since the production data was saved. Open this base's BS tile in the game, then try again.")
+        print("Production data is from an earlier visit. Open this base's BS tile in the game for a better plan.\n")
+    budget = args.budget
+    if budget is None:
+        budget = snap.get("cash", {}).get(currency)
+        if budget is None:
+            sys.exit(f"No {currency} balance in the snapshot. Pass --budget, or open FINLA in the game with extension 0.7.0.")
+        if (loaded.get("cash") or 0) < (loaded.get("session") or 0):
+            print("Your cash balance is from an earlier visit and may have changed.\n")
+    holds = [s for s in snap["stores"].values() if s["type"] == "SHIP_STORE"]
+    ship = max(holds, key=lambda s: s["weightCapacity"], default=None)
+    if not args.cargo and not ship:
+        sys.exit("No ship in the snapshot. Pass --cargo.")
+    max_t, max_m3 = (args.cargo, args.cargo) if args.cargo else (ship["weightCapacity"], ship["volumeCapacity"])
+
+    all_buildings = {b["Ticker"]: b for b in fio("/building/allbuildings", 86400)}
+    needs = fio("/global/workforceneeds", 86400)
+    sizes = {m["Ticker"]: (m["Weight"], m["Volume"]) for m in fio("/material/allmaterials", 86400)}
+    model = base_model(snap, site_id, all_buildings, needs)
+    if not model["kinds"]:
+        sys.exit("Nothing is queued at that base, so there is nothing to plan from.")
+    materials = {}
+    for t in [*model["kinds"], *HOUSING.values()]:
+        b = all_buildings[t]
+        cost = {m["CommodityTicker"]: m["Amount"] for m in b["BuildingCosts"]}
+        materials[t] = {"area": b["AreaCost"], "cost": {**cost, "MCG": MCG_PER_AREA * b["AreaCost"]}}
+
+    # Order books, so a large purchase is priced at what it would really cost.
+    goods = {g for k in model["kinds"].values() for g in k["rates"]}
+    goods |= {g for level in LEVELS if any(level in k["jobs"] for k in model["kinds"].values()) for g in model["needs"][level]}
+    goods |= {g for t in model["kinds"] for g in materials[t]["cost"]}
+    goods |= {g for level, t in HOUSING.items() if any(level in k["jobs"] for k in model["kinds"].values()) for g in materials[t]["cost"]}
+    with ThreadPoolExecutor(6) as pool:
+        books = dict(zip(sorted(goods), pool.map(lambda g: fio(f"/exchange/{g}.{args.cx}", 600), sorted(goods))))
+    bid = lambda g: books[g]["Bid"] or 0
+    ask = lambda g: buy_price(books, g) or 0
+    upkeeps, _ = upkeep([all_buildings[t] for t in model["kinds"]], needs, books)
+    repairs = {t: x[1] for t, x in upkeeps.items()}
+
+    arrival = time.time() * 1000 + args.arrive * DAY_MS
+    _, have, _ = base_stock(snap, site_id, arrival)
+
+    def shop(extra, days):
+        """The shopping list for adding `extra`: its rows, cost, size, and profit per day afterwards."""
+        profit, net, staffed = base_day(model, extra, bid, ask, repairs)
+        build = defaultdict(float)
+        for t, n in extra.items():
+            for g, amount in materials[t]["cost"].items():
+                build[g] += n * amount
+        rows, cost, extra_cost, missing = [], 0, 0, []
+        for g in sorted(goods):
+            use = max(0, -net[g]) * days
+            n = math.ceil(round(use + build[g] - have[g], 6))
+            if n <= 0:
+                continue
+            price = purchase(books[g]["SellingOrders"], n)
+            if not price:
+                missing.append(g)
+                continue
+            rows.append((g, n, price[1], price[0], build[g] > 0))
+            cost += price[0]
+            extra_cost += price[0] if build[g] else 0
+        return {"extra": extra, "rows": rows, "cost": cost, "build_cost": extra_cost, "missing": missing, "profit": profit,
+                "staffed": staffed, "net": net, "t": sum(sizes[r[0]][0] * r[1] for r in rows), "m3": sum(sizes[r[0]][1] * r[1] for r in rows)}
+
+    fits = lambda x: x["cost"] <= budget and x["t"] <= max_t and x["m3"] <= max_m3
+    days, basic = args.days, shop({}, args.days)
+    while not fits(basic) and days > 0.5:
+        days -= 0.5
+        basic = shop({}, days)
+    if days < args.days:
+        print(f"Supplies for {args.days:g} days don't fit your budget or ship, so this covers {days:g} days and no buildings.\n")
+    options = [basic]
+    if days == args.days and not args.no_build:
+        options += [x for x in (shop(e, days) for e in trip_options(model, materials) if e)
+                    if fits(x) and not set(x["missing"]) - set(basic["missing"])]
+    gain = lambda x: x["profit"] - basic["profit"]
+    score = lambda x: gain(x) - (x["cost"] - basic["cost"]) / PAYBACK_DAYS
+    best = max(options, key=score)
+    name = lambda x: ", ".join(f"+{n} {t}" for t, n in x["extra"].items()) or "supplies only"
+
+    print(f"{planet(site['address'])}, buying at {args.cx} with {budget:,.0f} {currency}: {name(best)}\n")
+    if best["rows"]:
+        table(["Item", "Buy", "Pay up to", "Cost", "For"],
+              [[g, n, f"{top:,.2f}", f"{cost:,.0f}", "buildings" if build else "supplies"]
+               for g, n, top, cost, build in sorted(best["rows"], key=lambda r: (not r[4], -r[3]))])
+    print(f"\nTotal {best['cost']:,.0f} {currency}, leaving {budget - best['cost']:,.0f}. "
+          f"Cargo {best['t']:.0f} of {max_t:g} t, {best['m3']:.0f} of {max_m3:g} m3.")
+    if best["missing"]:
+        print(f"Not enough for sale there: {', '.join(best['missing'])}.")
+    print(f"Jobs filled: {best['staffed']:.0%}. Profit {best['profit']:,.0f} a day when supplied"
+          + (f", {gain(best):+,.0f} from the new buildings." if best["extra"] else "."))
+    short = [f"{g} {-best['net'][g]:.1f}" for g in sorted(goods) if best["net"][g] < 0 and any(k["rates"].get(g, 0) > 0 for k in model["kinds"].values())]
+    if short:
+        print(f"The base would make too little of these, so the rest is bought (per day): {', '.join(short)}.")
+    # The best option for each smaller or different set of production buildings, for comparison.
+    others, seen = [], {tuple(best["extra"].get(t, 0) for t in model["kinds"])}
+    for x in sorted(options, key=score, reverse=True):
+        key = tuple(x["extra"].get(t, 0) for t in model["kinds"])
+        if key not in seen and len(others) < 4:
+            seen.add(key)
+            others.append(x)
+    if others:
+        print("\nOther options that fit:")
+        payback = lambda x: f"{(x['cost'] - basic['cost']) / gain(x):.0f}" if x["extra"] and gain(x) > 0 else "-"
+        table(["Buildings", "Total cost", "Extra/day", "Pays back (days)"],
+              [[name(x), f"{x['cost']:,.0f}", f"{gain(x):,.0f}", payback(x)] for x in [best] * bool(best["extra"]) + others])
+    info = fio(f"/planet/{next(x['entity']['naturalId'] for x in site['address']['lines'] if x['type'] == 'PLANET')}", 86400)
+    if not (info["Surface"] and 0.25 <= info["Pressure"] <= 2 and 0.25 <= info["Gravity"] <= 2.5 and -25 <= info["Temperature"] <= 75):
+        print("\nThis planet needs extra building materials that are NOT in the list. Check the BRA or BUI screen before buying.")
+    print(f"\nAssumes arrival in {args.arrive:g} days, then {days:g} days of supplies, and that new buildings run what you queue now."
+          "\nLeaves out fees, fuel, goods in transit and the time new workers take to move in. FIO prices can lag.")
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
-    for name, fn in (("recipes", cmd_recipes), ("burn", cmd_burn), ("value", cmd_value), ("contracts", cmd_contracts)):
+    for name, fn in (("recipes", cmd_recipes), ("burn", cmd_burn), ("value", cmd_value), ("contracts", cmd_contracts),
+                     ("trip", cmd_trip)):
         s = sub.add_parser(name)
         s.set_defaults(fn=fn)
         s.add_argument("--cx", default="CI1", type=str.upper, help="exchange code (default CI1)")
@@ -588,8 +826,15 @@ def main():
             s.add_argument("--top", type=int, default=20)
         else:
             s.add_argument("--snapshot", help="default: newest prun-snapshot*.json in Downloads or snapshots/")
+        if name in ("burn", "trip"):
+            s.add_argument("--days", type=float, default=7, help="days of supplies to cover (default 7)")
+        if name == "trip":
+            s.add_argument("--budget", type=float, help="what you can spend (default: your cash in that currency)")
+            s.add_argument("--arrive", type=float, default=2, help="days until the goods reach your base (default 2)")
+            s.add_argument("--cargo", type=float, help="cargo limit in t and m3 (default: your largest ship)")
+            s.add_argument("--base", default="", help="part of the planet's name, if you have several bases")
+            s.add_argument("--no-build", action="store_true", help="supplies only")
         if name == "burn":
-            s.add_argument("--days", type=float, default=7)
             s.add_argument("--as-saved", action="store_true", help="use stock as saved, without estimating it for now")
     sub.add_parser("cloud").set_defaults(fn=cmd_cloud)
     sub.add_parser("plans").set_defaults(fn=cmd_plans)
