@@ -6,6 +6,9 @@
   prun.py value   [--cx CI1]                              what your stock would sell for
   prun.py contracts [--cx CI1]                            open and active contracts, priced
   prun.py trip    [--cx CI1] [--budget 250000]            what to buy on a trip: supplies, plus buildings that pay off
+  prun.py sell    [AL ...] [--days 7]                     where your goods would sell best, now and in some days
+  prun.py price   AL C                                    prices of a material at every exchange
+  prun.py profit  [--cx CI1] [--days 14]                  what you really earned per day, against the estimate
   prun.py ships                                           where your ships are, when they land and what they carry
   prun.py orders                                          your open exchange orders against the best price
   prun.py cloud                                           set up reading snapshots from your own S3 bucket
@@ -33,6 +36,7 @@ from pathlib import Path
 FIO = "https://rest.fnar.net"
 CACHE = Path(__file__).resolve().parent / ".cache"
 SNAPSHOTS = [Path.home() / "Downloads", Path(__file__).resolve().parent / "snapshots"]
+HISTORY = Path(__file__).resolve().parent / "snapshots" / "prun-history.json"  # one summary per day, from `prun.py profit`; git ignores it
 CLOUD = Path(__file__).resolve().parent / "cloud.json"  # bucket and key, from `prun.py cloud`; never commit it
 CLOUD_OBJECT = "prun-snapshot.json"
 PLANS = Path(__file__).resolve().parent / "plans"  # private notes, also kept under plans/ in the bucket; never commit them
@@ -114,17 +118,23 @@ def cloud_snapshot(cfg):
         raise
 
 
+def local_snapshots():
+    """(name, content) of every snapshot file on this computer."""
+    found = []
+    for file in (f for folder in SNAPSHOTS for f in folder.glob("prun-snapshot*.json")):
+        try:
+            found.append((file.name, json.loads(file.read_text("utf-8"))))
+        except (OSError, ValueError):
+            print(f"Warning: skipped unreadable {file}.", file=sys.stderr)
+    return [(name, s) for name, s in found if isinstance(s, dict)]
+
+
 def load_snapshot(path):
     """The given file, or the snapshot with the newest game data from this computer and the user's bucket."""
     if path:
         found = [(Path(path).name, json.loads(Path(path).read_text("utf-8")))]
     else:
-        found = []
-        for file in (f for folder in SNAPSHOTS for f in folder.glob("prun-snapshot*.json")):
-            try:
-                found.append((file.name, json.loads(file.read_text("utf-8"))))
-            except (OSError, ValueError):
-                print(f"Warning: skipped unreadable {file}.", file=sys.stderr)
+        found = local_snapshots()
         if CLOUD.exists():
             try:
                 found.append(("from your bucket", cloud_snapshot(json.loads(CLOUD.read_text("utf-8")))))
@@ -224,6 +234,11 @@ def buy_price(book, ticker):
     return row.get("Ask") or row.get("PriceAverage") or None
 
 
+def materials_of(building):
+    """What a building takes to put up on a normal rocky planet: {ticker: amount}."""
+    return {**{m["CommodityTicker"]: m["Amount"] for m in building["BuildingCosts"]}, "MCG": MCG_PER_AREA * building["AreaCost"]}
+
+
 def upkeep(buildings, needs, book):
     """Worker supplies and repairs per building per day: ({ticker: (workers, repairs)}, unpriced tickers).
 
@@ -245,9 +260,7 @@ def upkeep(buildings, needs, book):
     for b in buildings:
         supplies = [(n["MaterialTicker"], n["Amount"] * b[t["WorkforceType"].capitalize() + "s"] / 100)
                     for t in needs for n in t["Needs"]]
-        built = [(m["CommodityTicker"], m["Amount"]) for m in b["BuildingCosts"]]
-        built.append(("MCG", MCG_PER_AREA * b["AreaCost"]))
-        lost = [(t, n - n * (180 - REPAIR_DAYS) // 180) for t, n in built]
+        lost = [(t, n - n * (180 - REPAIR_DAYS) // 180) for t, n in materials_of(b).items()]
         out[b["Ticker"]] = cost(supplies), cost(lost) / REPAIR_DAYS
     return out, unpriced
 
@@ -379,6 +392,7 @@ def slot_rates(orders):
     return net
 
 
+NOT_YOURS = ("CONSTRUCTION_STORE", "UPKEEP_STORE")  # given to a planet project or its upkeep
 STATIONS = {"AI1": "ANT", "CI1": "BEN", "CI2": "ARC", "IC1": "HRT", "NC1": "MOR", "NC2": "HUB"}
 
 
@@ -449,6 +463,61 @@ def base_burn(snap, site_id, now=None):
     ]
     used = {x["ticker"] for x in users}
     return users, {t: (have[t], est[t]) for t in sorted(made - used)}
+
+
+# ---------- selling and profit ----------
+
+def currency_rates(to):
+    """{currency: value of one unit in `to`}, from the average price of recent trades on FIO.
+
+    Each pair is traded in both directions at slightly different prices, so this takes the middle of the two.
+    """
+    traded = {(x["BaseCurrencyCode"], x["QuoteCurrencyCode"]): x["Volume"] / x["Traded"]
+              for x in fio("/currency/all", 3600) if x["Traded"] and x["Volume"]}
+    out = {to: 1}
+    for c in set(CURRENCY.values()) - {to}:
+        there, back = traded.get((c, to)), traded.get((to, c))
+        if there or back:
+            out[c] = math.sqrt((there or 1 / back) * (1 / back if back else there))
+    return out
+
+
+def sale(orders, n):
+    """(income, number sold) from selling n units into an exchange's buy orders, best price first."""
+    income, left = 0, n
+    for o in sorted(orders, key=lambda o: -o["ItemCost"]):
+        take = left if o["ItemCount"] is None else min(left, o["ItemCount"])  # None = the market maker, unlimited
+        income += take * o["ItemCost"]
+        left -= take
+        if left <= 0:
+            break
+    return income, n - left
+
+
+def summary(snap):
+    """Everything the company owns, small enough to keep for every day. Same as `summary` in extension/core.js.
+
+    Cash includes money held in buy orders. Goods include those in sell orders and inside running production.
+    """
+    loaded = snap["loadedAt"]
+    if not loaded.get("cash"):
+        return None
+    cash, buildings = defaultdict(float, snap["cash"]), defaultdict(int)
+    goods = stock(s for s in snap["stores"].values() if s["type"] not in NOT_YOURS)
+    for x in snap.get("orders", {}).values():
+        if x["type"] == "BUYING":
+            cash[x["limit"]["currency"]] += x["amount"] * x["limit"]["amount"]
+        else:
+            goods[x["ticker"]] += x["amount"]
+    for line in snap["production"].values():
+        for o in line["orders"]:
+            for x in o["inputs"] if o.get("started") else []:
+                goods[x["material"]["ticker"]] += x["amount"]
+    for site in snap["sites"].values():
+        for p in site["platforms"]:
+            buildings[p["module"]["reactorTicker"]] += 1
+    return {"at": snap["updatedAt"], "cash": dict(cash), "goods": dict(goods), "buildings": dict(buildings),
+            "orders": (loaded.get("orders") or 0) >= (loaded.get("session") or 0) and bool(loaded.get("orders"))}
 
 
 # ---------- trip planner ----------
@@ -722,7 +791,7 @@ def cmd_value(args):
     where.update({k: planet(w["address"]) + " warehouse" for k, w in snap["warehouses"].items()})
     rows = []
     for store in snap["stores"].values():
-        if store["type"] in ("CONSTRUCTION_STORE", "UPKEEP_STORE"):
+        if store["type"] in NOT_YOURS:
             continue
         items = stock([store])
         if items:
@@ -832,9 +901,7 @@ def cmd_trip(args):
         sys.exit("Nothing is queued at that base, so there is nothing to plan from.")
     materials = {}
     for t in [*model["kinds"], *HOUSING.values()]:
-        b = all_buildings[t]
-        cost = {m["CommodityTicker"]: m["Amount"] for m in b["BuildingCosts"]}
-        materials[t] = {"area": b["AreaCost"], "cost": {**cost, "MCG": MCG_PER_AREA * b["AreaCost"]}}
+        materials[t] = {"area": all_buildings[t]["AreaCost"], "cost": materials_of(all_buildings[t])}
 
     # Order books, so a large purchase is priced at what it would really cost.
     goods = {g for k in model["kinds"].values() for g in k["rates"]}
@@ -933,14 +1000,174 @@ def cmd_trip(args):
           "\nLeaves out fees, fuel and the time new workers take to move in. FIO prices can lag.")
 
 
-def main():
+def cmd_price(args):
+    rows, goods = fio("/exchange/all", 600), [g.upper() for g in args.goods]
+    unknown = set(goods) - {r["MaterialTicker"] for r in rows}
+    if unknown:
+        sys.exit(f"Unknown material: {', '.join(sorted(unknown))}")
+    show = lambda n: f"{n:,.2f}" if n else "-"
+    table(["Item", "Exchange", "Currency", "Sells at (ask)", "Buys at (bid)", "Average", "For sale", "Wanted"],
+          [[r["MaterialTicker"], r["ExchangeCode"], CURRENCY.get(r["ExchangeCode"], "?"), show(r["Ask"]), show(r["Bid"]),
+            show(r["PriceAverage"]), f"{r['Supply'] or 0:,.0f}", f"{r['Demand'] or 0:,.0f}"]
+           for r in sorted(rows, key=lambda r: (goods.index(r["MaterialTicker"]) if r["MaterialTicker"] in goods else -1, r["ExchangeCode"]))
+           if r["MaterialTicker"] in goods])
+    print("\nFrom FIO, which can lag.")
+
+
+def cmd_sell(args):
+    snap, now = load_snapshot(args.snapshot), time.time() * 1000
+    sites = [k for k in snap["sites"] if k in snap["loadedAt"]["workforces"] or k in snap["loadedAt"]["production"]]
+    if not sites:
+        sys.exit("No base data in the snapshot. Open your BS tiles in the game first.")
+    for k in sites:
+        if old_production(snap, k):
+            print(f"Production data for {planet(snap['sites'][k]['address'])} is from an earlier visit, so its output isn't counted. Open its BS tile.\n")
+    orders = [o for line in snap["production"].values() for o in queued(snap, line)]
+    used = {x["material"]["ticker"] for o in orders for x in o["inputs"]}
+    goods = [g.upper() for g in args.goods] or sorted({x["material"]["ticker"] for o in orders for x in o["outputs"]} - used)
+    if not goods:
+        sys.exit("Your bases aren't making anything to sell. Name the goods, for example: prun.py sell AL")
+    rows = fio("/exchange/all", 600)
+    unknown = set(goods) - {r["MaterialTicker"] for r in rows}
+    if unknown:
+        sys.exit(f"Unknown material: {', '.join(sorted(unknown))}")
+
+    # Goods anywhere you could sell from. Those already in sell orders are left out.
+    elsewhere = stock(s for s in snap["stores"].values() if s["addressableId"] not in snap["sites"] and s["type"] not in NOT_YOURS)
+    have, later = defaultdict(float, elsewhere), defaultdict(float, elsewhere)
+    for k in sites:
+        # Inputs on the way keep production going, but `elsewhere` already counts cargo you could sell.
+        landing = [(at, {g: n for g, n in cargo.items() if g not in goods}) for at, cargo in incoming(snap, k, now)]
+        for total, when in ((have, now), (later, now + args.days * DAY_MS)):
+            for g, n in base_stock(snap, k, when, landing)[1].items():
+                total[g] += n
+    codes = sorted(CURRENCY)
+    homes = [place_id(snap["sites"][k]["address"]) for k in sites]
+    with ThreadPoolExecutor(6) as pool:
+        books = dict(zip([(g, cx) for g in goods for cx in codes],
+                         pool.map(lambda x: fio(f"/exchange/{x[0]}.{x[1]}", 600), [(g, cx) for g in goods for cx in codes])))
+        jumps = dict(zip(codes, pool.map(lambda cx: min(fio(f"/systemstars/jumpcount/{h}/{STATIONS[cx]}", 7 * 86400) for h in homes), codes)))
+    codes.sort(key=lambda cx: jumps[cx])
+    near, currency = codes[0], CURRENCY[codes[0]]
+    rates = currency_rates(currency)
+    sizes = {m["Ticker"]: (m["Weight"], m["Volume"]) for m in fio("/material/allmaterials", 86400)}
+    hold = max((s for s in snap["stores"].values() if s["type"] == "SHIP_STORE"), key=lambda s: s["weightCapacity"], default=None)
+
+    for g in goods:
+        amounts = [math.floor(have[g] + 1e-6), math.floor(later[g] + 1e-6)]
+        print(f"{g}: {amounts[0]:,} now (est.), {amounts[1]:,} in {args.days:g} days")
+        amounts = [n for n in dict.fromkeys(amounts) if n > 0]
+        if not amounts:
+            print("  Nothing to sell.\n")
+            continue
+        income = {cx: [sale(books[g, cx]["BuyingOrders"], n) for n in amounts] for cx in codes}
+        value = lambda cx: income[cx][-1][0] * rates.get(CURRENCY[cx], 1)
+        out = []
+        for cx in codes:
+            row = [cx, jumps[cx]]
+            for n, (total, sold) in zip(amounts, income[cx]):
+                money = total * rates.get(CURRENCY[cx], 1)
+                row += [f"{money:,.0f}" + (f" (only {sold:,.0f})" if sold < n else "") if sold else "no buyers",
+                        f"{total / sold:,.2f} {CURRENCY[cx]}" if sold else "-"]
+            out.append(row)
+        table(["Exchange", "Jumps"] + [x for n in amounts for x in (f"Sell {n:,} ({currency})", "Average price")], out)
+        best = max(codes, key=value)
+        if not value(best):
+            print("Nobody is buying this right now.")
+        elif best == near:
+            print(f"Most income: {near}, which is also the closest.")
+        else:
+            print(f"Most income for {amounts[-1]:,}: {best}, {value(best) - value(near):+,.0f} {currency} against {near} for {jumps[best] - jumps[near]} more jumps each way.")
+        if hold:
+            loads = max(amounts[-1] * sizes[g][0] / hold["weightCapacity"], amounts[-1] * sizes[g][1] / hold["volumeCapacity"])
+            if loads > 1:
+                print(f"{amounts[-1]:,} {g} takes {math.ceil(loads)} trips with your largest ship.")
+        print()
+    print(f"Income is from selling straight into today's buy orders, shown in {currency} at recent exchange rates."
+          "\nLeaves out fuel, travel time and fees. A sell order at a higher price can earn more, but may wait. FIO prices can lag."
+          "\nFuture amounts count only supplies you already have or have on the way, so production stops when those run out.")
+
+
+def cmd_profit(args):
+    snap, book, currency = load_snapshot(args.snapshot), prices(args.cx), CURRENCY[args.cx]
+    history = {}
+
+    def keep(entry):
+        if entry:
+            day = time.strftime("%Y-%m-%d", time.localtime(entry["at"] / 1000))
+            if entry["at"] >= history.get(day, entry)["at"]:
+                history[day] = entry
+
+    saved = json.loads(HISTORY.read_text("utf-8")) if HISTORY.exists() and not args.snapshot else {}
+    for days in [saved] + [s.get("history") or {} for _, s in ([("", snap)] if args.snapshot else local_snapshots())]:
+        for entry in days.values():
+            keep(entry)
+    keep(summary(snap))
+    if not history:
+        sys.exit("No cash balance in the snapshot, so there is nothing to track. Open FINLA in the game with extension 0.7.0 or later.")
+    if not args.snapshot:
+        HISTORY.parent.mkdir(exist_ok=True)
+        temp = HISTORY.with_suffix(".part")
+        temp.write_text(json.dumps(history), "utf-8")
+        temp.replace(HISTORY)
+
+    rates, unpriced = currency_rates(currency), set()
+    buildings = {b["Ticker"]: materials_of(b) for b in fio("/building/allbuildings", 86400)}
+
+    def value(goods):
+        total = 0
+        for g, n in goods.items():
+            price = book.get(g, {}).get("Bid") or book.get(g, {}).get("PriceAverage")
+            if not price:
+                unpriced.add(g)
+            total += n * (price or 0)
+        return total
+
+    days = [history[k] for k in sorted(history)]
+    days = [x for x in days if x["at"] >= days[-1]["at"] - args.days * DAY_MS]
+    rows, totals = [], []
+    for x in days:
+        parts = [sum(n * rates.get(c, 0) for c, n in x["cash"].items()), value(x["goods"]),
+                 sum(n * value(buildings.get(t, {})) for t, n in x["buildings"].items())]
+        totals.append(sum(parts))
+        gap = (x["at"] - days[len(totals) - 2]["at"]) / DAY_MS if len(totals) > 1 else 0
+        rows.append([time.strftime("%b %d %H:%M", time.localtime(x["at"] / 1000)) + ("" if x["orders"] else " *"),
+                     *(f"{n:,.0f}" for n in parts), f"{totals[-1]:,.0f}", f"{(totals[-1] - totals[-2]) / gap:,.0f}" if gap > 0.2 else "-"])
+    print(f"What you own, in {currency}, all at today's {args.cx} prices:")
+    table(["Day", "Cash", "Goods", "Buildings", "Total", "Earned per day"], rows)
+    if not all(x["orders"] for x in days):
+        print("* Exchange orders weren't loaded that day, so goods in sell orders may be missing. Keep CXOS on your data screen.")
+    if unpriced:
+        print(f"No {args.cx} price, counted as 0: {', '.join(sorted(unpriced))}.")
+
+    span = (days[-1]["at"] - days[0]["at"]) / DAY_MS
+    print()
+    if span > 0.2:
+        print(f"Really earned: {(totals[-1] - totals[0]) / span:,.0f} {currency} a day over {span:.1f} days.")
+    else:
+        print("Tracking has just started. Run this again tomorrow for the first result.")
+    ready = [k for k in snap["sites"] if k in snap["loadedAt"]["production"] and k in snap["loadedAt"]["workforces"]]
+    if ready:
+        costs, _ = upkeep(fio("/building/allbuildings", 86400), fio("/global/workforceneeds", 86400), book)
+        by_ticker = {b["Ticker"]: b for b in fio("/building/allbuildings", 86400)}
+        estimate = sum(base_day(base_model(snap, k, by_ticker, fio("/global/workforceneeds", 86400)), {},
+                                lambda g: book.get(g, {}).get("Bid") or 0, lambda g: buy_price(book, g) or 0,
+                                {t: x[1] for t, x in costs.items()})[0] for k in ready)
+        print(f"Estimate:      {estimate:,.0f} {currency} a day, if your bases as they are now never run out or stop.")
+    print("\nCounts cash, goods and building materials, so trading and contracts are included. Leaves out wear on buildings and ships."
+          "\nPrices are today's for every day, so price changes alone don't show up as earnings.")
+
+
+def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
     for name, fn in (("recipes", cmd_recipes), ("burn", cmd_burn), ("value", cmd_value), ("contracts", cmd_contracts),
-                     ("trip", cmd_trip)):
+                     ("trip", cmd_trip), ("profit", cmd_profit)):
         s = sub.add_parser(name)
         s.set_defaults(fn=fn)
         s.add_argument("--cx", default="CI1", type=str.upper, help="exchange code (default CI1)")
+        if name == "profit":
+            s.add_argument("--days", type=float, default=14, help="how far back to look (default 14)")
         if name == "recipes":
             s.add_argument("--building", type=str.upper)
             s.add_argument("--top", type=int, default=20)
@@ -961,9 +1188,17 @@ def main():
         s = sub.add_parser(name)
         s.set_defaults(fn=fn)
         s.add_argument("--snapshot", help="default: newest prun-snapshot*.json in Downloads or snapshots/")
+    s = sub.add_parser("price")
+    s.set_defaults(fn=cmd_price)
+    s.add_argument("goods", nargs="+", help="tickers")
+    s = sub.add_parser("sell")
+    s.set_defaults(fn=cmd_sell)
+    s.add_argument("goods", nargs="*", help="tickers (default: what your bases make and don't use)")
+    s.add_argument("--days", type=float, default=7, help="also count what you make in this many days (default 7)")
+    s.add_argument("--snapshot", help="default: newest prun-snapshot*.json in Downloads or snapshots/")
     sub.add_parser("cloud").set_defaults(fn=cmd_cloud)
     sub.add_parser("plans").set_defaults(fn=cmd_plans)
-    args = p.parse_args()
+    args = p.parse_args(argv)
     args.fn(args)
 
 

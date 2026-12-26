@@ -19,6 +19,7 @@ Goal: combine public FIO market data with the user's own base data, kept local.
 - v0.6 (2026-12-26): saves contracts, and `prun.py contracts` lists and prices them. Message names and shapes come from Refined PrUn's source. Tested in a throwaway Chrome with made-up contracts, not yet in the live game. The game sends contracts at start.
 - v0.7 (2026-12-26): burn table and data-screen tile list in the popup, cash balance, and `prun.py trip`. `burn.js` matches `prun.py` on real snapshots, and `trip` on the morning's snapshot picked the same buildings as a plan worked out by hand. Works in the live game (2026-12-26): one `BS <planet>` tile loads production and workforce; cash, contracts, sites and stock load by themselves within seconds of connecting. Not seen in the game yet: cash updating when money moves.
 - v0.8 (2026-12-26): ships, flights and open exchange orders; `prun.py ships` and `orders`; `burn`, `trip` and the popup count cargo on the way. Message shapes come from Refined PrUn's source. In the live game (2026-12-26) ships and flights load by themselves and orders load with `CXOS`; parked ships read correctly. Flights under way, cargo on ships and filled-in orders were tested with made-up messages only.
+- v0.9 (2026-12-26): `sell`, `profit`, `price`, days left on the extension icon, daily history, and `prun_mcp.py`. `summary` gives the same result in JS and Python on real and made-up snapshots. `sell` and `profit` ran on live data; multi-day profit was checked by hand with made-up days. In Chrome (2026-12-26) the first day's history was saved, matched `prun.py`, and stayed out of the bucket copy. The icon number was tested on a mock page only, since nothing was running low. The MCP server was tested with a script speaking both protocol styles, not from Claude: the user chose not to connect it for now.
 - `prun.py plans` (2026-12-26): syncs private notes in `plans/` with the bucket. Works with the real key from the Mac; conflicts tested against a stand-in. Not run on the PC yet.
 - Browser: Chrome on both Mac and PC.
 - Published at https://github.com/joncfrancisco/chrome-universe (public). Never commit snapshots or anything else about the user's bases.
@@ -28,12 +29,14 @@ Goal: combine public FIO market data with the user's own base data, kept local.
 - `extension/page-hook.js`: page context. Listens to the game's WebSocket and polling traffic, forwards wanted messages.
 - `extension/core.js`: pure reducer, messages -> snapshot. No browser APIs, testable in Node.
 - `extension/burn.js`: the same calculation as `base_burn`, `project`, `fleet` and `incoming` in `prun.py`, for the popup. Change both together.
+- `summary` in `core.js` and in `prun.py`: one day of the profit history. Change both together.
 - `extension/content.js`: saves the snapshot to `chrome.storage.local`.
-- `extension/background.js`: auto-saves the snapshot as `prun-snapshot-auto.json` in Chrome's download folder, at most every 5 minutes. Stops if a save dialog is cancelled. Hides Chrome's download pop-up only during its own save (`downloads.ui`) and removes its entry from the download list. Checked in a visible test Chrome (2026-12-26): no pop-up for auto-saves, normal pop-up for other downloads.
+- `extension/background.js`: auto-saves the snapshot as `prun-snapshot-auto.json` in Chrome's download folder, at most every 5 minutes. Stops if a save dialog is cancelled. Hides Chrome's download pop-up only during its own save (`downloads.ui`) and removes its entry from the download list. Also keeps `history` (one `summary` per day) and sets the icon number. Checked in a visible test Chrome (2026-12-26): no pop-up for auto-saves, normal pop-up for other downloads.
 - `extension/cloud.js`: signed S3 upload after each auto-save, off until a key is entered in the popup. Retries every 5 minutes if the bucket can't be reached; a retry never replaces newer data. Uses the bucket's CORS rule, so no extra Chrome permission.
 - `extension/link-tiles.js`: linked trading tiles. Switches tiles through the gear and command input, not by dispatching messages: the socket hook only listens, and dispatching would mean wrapping the game's connection and feeding it fake messages.
 - `extension/popup.*`: burn per base, tiles to load with their status (`buffers` in `core.js`), download, clear.
-- `prun.py`: standard library only. Commands `recipes`, `burn`, `value`, `contracts`, `trip`, `ships`, `orders`, `cloud`, `plans`. Caches FIO in `.cache/`. Reads the bucket if `cloud.json` exists (git ignores it) and picks the snapshot with the newest `updatedAt`.
+- `prun_mcp.py`: MCP server over stdio for Claude, standard library only. Each tool runs one `prun.py` report and returns its text. Supports the 2026-07-28 protocol (version in each request) and the older `initialize` handshake. Keep `cloud`, `plans` and `--snapshot` out of it.
+- `prun.py`: standard library only. Commands `recipes`, `burn`, `value`, `contracts`, `trip`, `sell`, `profit`, `price`, `ships`, `orders`, `cloud`, `plans`. Caches FIO in `.cache/`. Reads the bucket if `cloud.json` exists (git ignores it) and picks the snapshot with the newest `updatedAt`.
 
 Flow: game messages -> extension -> `prun-snapshot*.json` in `~/Downloads` or `snapshots/` -> `prun.py` + FIO prices.
 
@@ -41,6 +44,8 @@ Flow: game messages -> extension -> `prun-snapshot*.json` in `~/Downloads` or `s
 
 - The extension only listens. Never send, alter or block game traffic, open screens or click anything. One exception, asked for by the user: `link-tiles.js`, which must stay behind its setting (off by default), act only on a real user click or Enter in its ticker box, never touch floating windows, and never fill in or submit an order. Refined PrUn's docs report a hard rule from the game's developers: no automated server requests without a player click. The official terms were not found.
 - Base data stays on the user's machines and in their own private S3 bucket (approved 2026-12-26, only through `cloud.js`, and planning notes through `prun.py plans`). Do not upload it, to FIO or anywhere else, without asking.
+- The profit history stays on the user's computers: in the local auto-save file and `snapshots/prun-history.json`, never in the bucket. The user chose this 2026-12-26.
+- The MCP server is read-only and was asked for by the user 2026-12-26. Its reports go to Claude when the user asks about them; that is the one other place base data may go.
 - Capture only site, storage, warehouse, workforce, production, contract, cash balance, ship, flight and own exchange order messages. No chat or other account data. Cash was approved by the user 2026-12-26: only the balance per currency, never the bookings behind it. Ships, flights and own open orders were approved 2026-12-26: no trades or trading partners (`putOrder` in `core.js`). Contracts were approved by the user 2026-12-26: keep only open and active ones, with the partner's name and code but no ids, message text or drafts (`slimContract` in `core.js`).
 - Prefer deterministic scripts over model calls.
 
@@ -51,6 +56,9 @@ FIO (community-run, crowdsourced, can lag): `https://rest.fnar.net`, docs at htt
 - `/recipes/allrecipes`: BuildingTicker, RecipeName, Inputs/Outputs [{Ticker, Amount}], TimeMs. Some entries have empty Inputs and Outputs.
 - `/building/allbuildings`: AreaCost, BuildingCosts, Pioneers, Settlers, Technicians, Engineers, Scientists (checked live). BuildingCosts leaves out planet-specific materials such as MCG.
 - `/global/workforceneeds`: WorkforceType, Needs [{MaterialTicker, Amount}], per 100 workers per day.
+
+- `/currency/all`: one row per currency pair and direction. `Volume / Traded` is the average price; both directions sit slightly above 1/the other, so `currency_rates` takes the middle.
+- `/exchange/AL.AI1`: order book. `ItemCount` null = market maker, unlimited. `/systemstars/jumpcount/{a}/{b}` takes planet or station ids.
 
 Game traffic: Socket.IO. Events are `42["event",{messageType,payload}]`; polling packets are split by `\x1e`. `ACTION_COMPLETED` wraps another message in `payload.message`.
 
@@ -70,8 +78,8 @@ Repair method (from https://pct.fnar.net/building-degradation/): per material, a
 
 ## Next
 
-Live check and recipe costs done 2026-12-25. Next:
-   - A: local MCP server exposing the snapshot and prices to Claude, read-only.
+- Check `profit` once there are several real days, and the icon number when something runs low.
+- Ideas not started: flag contracts that pay less than the goods are worth, fuel cost in `sell` and `trip`.
 
 ## References
 

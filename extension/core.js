@@ -247,5 +247,27 @@ globalThis.PrunLocal = (() => {
     ];
   }
 
-  return { empty, apply, planetName, buffers };
+  // Everything the company owns, small enough to keep for every day. Same as `summary` in prun.py: change both together.
+  // Cash includes money held in buy orders. Goods include those in sell orders and inside running production.
+  function summary(s) {
+    if (!s.loadedAt.cash) return null;
+    const [cash, goods, buildings] = [{ ...s.cash }, {}, {}];
+    const add = (map, key, n) => (map[key] = (map[key] ?? 0) + n);
+    for (const store of Object.values(s.stores)) {
+      if (['CONSTRUCTION_STORE', 'UPKEEP_STORE'].includes(store.type)) continue; // given to a planet project or its upkeep
+      for (const { quantity: q } of store.items ?? []) if (q) add(goods, q.material.ticker, q.amount);
+    }
+    for (const x of Object.values(s.orders ?? {})) {
+      if (x.type === 'BUYING') add(cash, x.limit.currency, x.amount * x.limit.amount);
+      else add(goods, x.ticker, x.amount);
+    }
+    for (const line of Object.values(s.production)) {
+      for (const o of line.orders) if (o.started) for (const x of o.inputs) add(goods, x.material.ticker, x.amount);
+    }
+    for (const site of Object.values(s.sites)) for (const p of site.platforms ?? []) add(buildings, p.module.reactorTicker, 1);
+    const { orders, session } = s.loadedAt;
+    return { at: s.updatedAt, cash, goods, buildings, orders: !!orders && orders >= (session ?? 0) };
+  }
+
+  return { empty, apply, planetName, buffers, summary };
 })();

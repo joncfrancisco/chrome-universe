@@ -2,6 +2,7 @@
 
 - `extension/` saves your bases, stock, production, workforce, open contracts, cash balance, ships and open exchange orders as the game loads them. Read-only. Data stays on your computer unless you set up your own bucket (below).
 - `prun.py` combines that snapshot with public FIO prices. Python 3.9+, no packages.
+- `prun_mcp.py` lets Claude run those reports for you (optional, below).
 
 ## Install the extension
 
@@ -48,18 +49,40 @@ Off by default. The extension can copy each auto-save to a private S3 bucket you
     python3 prun.py value --cx CI1
     python3 prun.py contracts --cx CI1
     python3 prun.py trip --cx AI1 --budget 250000
+    python3 prun.py sell
+    python3 prun.py profit --cx AI1
+    python3 prun.py price AL COF
     python3 prun.py ships
     python3 prun.py orders
 
-The popup shows the same days left as `burn`, without prices.
+The popup shows the same days left as `burn`, without prices. When something will run out in under 4 days, the extension icon shows the whole days left, in red below 3.
+
+`sell` compares what every exchange's buy orders would pay for what your bases make, for the stock you have now and what you will have in 7 days (`--days`). Name other goods to check those: `sell ALO RAT`. Income is converted to the closest exchange's currency at recent rates, and jumps are shown next to it.
+
+`profit` shows what you really earned per day next to an estimate for your bases as they are now. The extension keeps one summary a day (cash, goods, building counts) from the day you install 0.9.0. It is saved in the local auto-save file only, not in your bucket. Each run also keeps the days it has seen in `snapshots/prun-history.json`, ignored by git, so they survive **Clear** or reinstalling the extension.
 
 `trip` plans one trip to an exchange: supplies for a week (`--days`), plus the new buildings and housing that earn the most within your budget, cargo space and base area. Without `--budget` it uses your saved cash. It only suggests buildings that pay back within 30 days. `--no-build` lists supplies only, `--base` picks a base if you have several, and `--ship` picks a ship; otherwise it takes the one at the exchange or flying there. `--arrive` sets how many days until the goods reach the base. Without it, a ship flying there from that base is assumed to take as long on the way back, and anything else is taken as 2 days.
 
 `burn`, `trip` and the popup count cargo on your ships that are at the base or flying to it. `orders` compares your open orders with the best price.
 
-All of these except `recipes` read the `prun-snapshot*.json` with the newest game data from your Downloads folder, `snapshots/` here, or your bucket if set up.
+All of these except `recipes` and `price` read the `prun-snapshot*.json` with the newest game data from your Downloads folder, `snapshots/` here, or your bucket if set up.
+
+## Ask Claude (optional)
+
+`prun_mcp.py` is a local MCP server with those reports as read-only tools, so you can ask things like "what should I buy on my next trip?". Claude starts it when needed. It opens no port, and it can't change anything in the game, your files or your bucket settings.
+
+What a report shows is sent to Claude as part of your conversation, including your cash, stock and contract partners' company names.
+
+To connect it, put this in `.mcp.json` in the folder you use with Claude Code, with your own path (on Windows use `py` and `/` in the path):
+
+    {"mcpServers": {"prun": {"command": "python3", "args": ["/path/to/chrome-universe/prun_mcp.py"]}}}
+
+Then start a new session there and allow the server when asked.
 
 ## Limits
+
+- `sell` counts selling straight into today's buy orders. It leaves out fuel, travel time and fees, so weigh the extra income against the extra jumps.
+- `profit` values every day at today's prices, buildings at the materials they take on a rocky planet. It leaves out wear, and goods in sell orders are missed on days when `CXOS` wasn't loaded. Days you play on another computer show up only if this computer saw that snapshot.
 
 - Recipe profit includes worker supplies and repairs (every 90 days, rocky planet), but not shipping, fees or housing. It assumes 100% efficiency.
 - `burn` estimates stock for right now by playing your production queue forward from the snapshot. It can't see deliveries, trades or new orders since then. Use `--as-saved` for the stock as saved.

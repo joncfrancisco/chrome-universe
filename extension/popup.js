@@ -112,7 +112,7 @@ $('download').onclick = async () => {
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 };
 $('clear').onclick = async () => {
-  await chrome.storage.local.remove(KEY);
+  await chrome.storage.local.remove([KEY, 'history']);
   render();
 };
 // Tab addresses would need another permission, so ask every tab; only a connected game tab answers.
