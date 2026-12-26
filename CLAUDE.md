@@ -18,6 +18,7 @@ Goal: combine public FIO market data with the user's own base data, kept local.
 - v0.5.1 (2026-12-26): fixed a false "earlier visit" warning after building. Tested in Node and a throwaway Chrome, not yet in the live game.
 - v0.6 (2026-12-26): saves contracts, and `prun.py contracts` lists and prices them. Message names and shapes come from Refined PrUn's source. Tested in a throwaway Chrome with made-up contracts, not yet in the live game. The game sends contracts at start.
 - v0.7 (2026-12-26): burn table and data-screen tile list in the popup, cash balance, and `prun.py trip`. `burn.js` matches `prun.py` on real snapshots, and `trip` on the morning's snapshot picked the same buildings as a plan worked out by hand. Works in the live game (2026-12-26): one `BS <planet>` tile loads production and workforce; cash, contracts, sites and stock load by themselves within seconds of connecting. Not seen in the game yet: cash updating when money moves.
+- v0.8 (2026-12-26): ships, flights and open exchange orders; `prun.py ships` and `orders`; `burn`, `trip` and the popup count cargo on the way. Message shapes come from Refined PrUn's source. In the live game (2026-12-26) ships and flights load by themselves and orders load with `CXOS`; parked ships read correctly. Flights under way, cargo on ships and filled-in orders were tested with made-up messages only.
 - `prun.py plans` (2026-12-26): syncs private notes in `plans/` with the bucket. Works with the real key from the Mac; conflicts tested against a stand-in. Not run on the PC yet.
 - Browser: Chrome on both Mac and PC.
 - Published at https://github.com/joncfrancisco/chrome-universe (public). Never commit snapshots or anything else about the user's bases.
@@ -26,13 +27,13 @@ Goal: combine public FIO market data with the user's own base data, kept local.
 
 - `extension/page-hook.js`: page context. Listens to the game's WebSocket and polling traffic, forwards wanted messages.
 - `extension/core.js`: pure reducer, messages -> snapshot. No browser APIs, testable in Node.
-- `extension/burn.js`: the same calculation as `base_burn` and `project` in `prun.py`, for the popup. Change both together.
+- `extension/burn.js`: the same calculation as `base_burn`, `project`, `fleet` and `incoming` in `prun.py`, for the popup. Change both together.
 - `extension/content.js`: saves the snapshot to `chrome.storage.local`.
 - `extension/background.js`: auto-saves the snapshot as `prun-snapshot-auto.json` in Chrome's download folder, at most every 5 minutes. Stops if a save dialog is cancelled. Hides Chrome's download pop-up only during its own save (`downloads.ui`) and removes its entry from the download list. Checked in a visible test Chrome (2026-12-26): no pop-up for auto-saves, normal pop-up for other downloads.
 - `extension/cloud.js`: signed S3 upload after each auto-save, off until a key is entered in the popup. Retries every 5 minutes if the bucket can't be reached; a retry never replaces newer data. Uses the bucket's CORS rule, so no extra Chrome permission.
 - `extension/link-tiles.js`: linked trading tiles. Switches tiles through the gear and command input, not by dispatching messages: the socket hook only listens, and dispatching would mean wrapping the game's connection and feeding it fake messages.
 - `extension/popup.*`: burn per base, tiles to load with their status (`buffers` in `core.js`), download, clear.
-- `prun.py`: standard library only. Commands `recipes`, `burn`, `value`, `contracts`, `trip`, `cloud`, `plans`. Caches FIO in `.cache/`. Reads the bucket if `cloud.json` exists (git ignores it) and picks the snapshot with the newest `updatedAt`.
+- `prun.py`: standard library only. Commands `recipes`, `burn`, `value`, `contracts`, `trip`, `ships`, `orders`, `cloud`, `plans`. Caches FIO in `.cache/`. Reads the bucket if `cloud.json` exists (git ignores it) and picks the snapshot with the newest `updatedAt`.
 
 Flow: game messages -> extension -> `prun-snapshot*.json` in `~/Downloads` or `snapshots/` -> `prun.py` + FIO prices.
 
@@ -40,7 +41,7 @@ Flow: game messages -> extension -> `prun-snapshot*.json` in `~/Downloads` or `s
 
 - The extension only listens. Never send, alter or block game traffic, open screens or click anything. One exception, asked for by the user: `link-tiles.js`, which must stay behind its setting (off by default), act only on a real user click or Enter in its ticker box, never touch floating windows, and never fill in or submit an order. Refined PrUn's docs report a hard rule from the game's developers: no automated server requests without a player click. The official terms were not found.
 - Base data stays on the user's machines and in their own private S3 bucket (approved 2026-12-26, only through `cloud.js`, and planning notes through `prun.py plans`). Do not upload it, to FIO or anywhere else, without asking.
-- Capture only site, storage, warehouse, workforce, production, contract and cash balance messages. No chat or other account data. Cash was approved by the user 2026-12-26: only the balance per currency, never the bookings behind it. Contracts were approved by the user 2026-12-26: keep only open and active ones, with the partner's name and code but no ids, message text or drafts (`slimContract` in `core.js`).
+- Capture only site, storage, warehouse, workforce, production, contract, cash balance, ship, flight and own exchange order messages. No chat or other account data. Cash was approved by the user 2026-12-26: only the balance per currency, never the bookings behind it. Ships, flights and own open orders were approved 2026-12-26: no trades or trading partners (`putOrder` in `core.js`). Contracts were approved by the user 2026-12-26: keep only open and active ones, with the partner's name and code but no ids, message text or drafts (`slimContract` in `core.js`).
 - Prefer deterministic scripts over model calls.
 
 ## Facts
@@ -64,7 +65,7 @@ Repair method (from https://pct.fnar.net/building-degradation/): per material, a
 ## Known gaps
 
 - `recipes` ignores shipping, fees, housing, actual efficiency, output lost as buildings wear, and extra materials on non-rocky or extreme planets. It has no extraction recipes (FIO lists them empty).
-- `burn` ignores goods in transit.
+- Goods bought but still at an exchange or in a warehouse there are not counted by `burn` or `trip`.
 - No tests in this folder. The first version was checked with puppeteer-core plus a local socket.io server.
 
 ## Next

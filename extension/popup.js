@@ -30,6 +30,8 @@ async function render() {
   else if (autosave?.id) box.append(el('p', `Auto-saved: ${new Date(autosave.at).toLocaleString()}`));
   else box.append(el('p', 'Auto-save: waiting for the first save.'));
   renderBurn(s, sites);
+  renderShips(s);
+  renderOrders(s);
   renderBuffers(s);
 }
 
@@ -43,13 +45,44 @@ function renderBurn(s, sites) {
     const table = Object.assign(document.createElement('table'), { className: 'burn' });
     table.append(row('th', ['Item', 'Per day', 'Left', 'Days', `Buy for ${RESTOCK_DAYS} d`]));
     for (const x of rows) {
-      const buy = Math.max(0, Math.ceil(RESTOCK_DAYS * x.perDay - x.have));
+      const soon = x.coming.filter(([at]) => at <= RESTOCK_DAYS).reduce((sum, [, n]) => sum + n, 0);
+      const buy = Math.max(0, Math.ceil(RESTOCK_DAYS * x.perDay - x.have - soon));
+      const coming = x.coming.reduce((sum, [, n]) => sum + n, 0);
       const cls = x.days < 3 ? 'bad' : x.days < RESTOCK_DAYS ? 'no' : 'ok';
-      table.append(row('td', [x.ticker, round(x.perDay), Math.round(x.have).toLocaleString(), [x.days.toFixed(1), cls], buy ? buy.toLocaleString() : '-']));
+      table.append(row('td', [x.ticker, round(x.perDay), Math.round(x.have).toLocaleString() + (coming ? ` +${coming.toLocaleString()}` : ''), [x.days.toFixed(1), cls], buy ? buy.toLocaleString() : '-']));
     }
     $('burn').append(el('h2', PrunLocal.planetName(site)), table);
   }
-  if ($('burn').childElementCount) $('burn').append(el('p', 'Estimated for now. Leaves out goods in transit and anything bought or sold since the last update.', 'hint'));
+  if ($('burn').childElementCount) $('burn').append(el('p', 'Estimated for now. "+" is cargo on your ships at the base or on their way to it, counted if it lands before you run out.', 'hint'));
+}
+
+function eta(ms) {
+  const minutes = Math.max(0, Math.round(ms / 60_000));
+  const [d, h] = [Math.floor(minutes / 1440), Math.floor((minutes % 1440) / 60)];
+  return d ? `${d}d ${h}h` : h ? `${h}h ${minutes % 60}m` : `${minutes}m`;
+}
+
+function renderShips(s) {
+  const ships = PrunBurn.fleet(s, Date.now());
+  if (!ships.length) return;
+  $('burn').append(el('h2', 'Ships'), ...ships.map(x => {
+    const place = x.place?.name ?? 'unknown';
+    const where = !x.flying ? `at ${place}` : x.arrival ? `to ${place}, lands in ${eta(x.arrival - Date.now())}` : 'in flight';
+    const cargo = Object.entries(x.cargo).map(([t, n]) => `${n.toLocaleString()} ${t}`).join(', ');
+    return el('p', `${x.name}: ${where}. ${cargo || 'Empty'}.`, 'line');
+  }));
+}
+
+function renderOrders(s) {
+  const orders = Object.values(s.orders ?? {}).sort((a, b) => a.ticker.localeCompare(b.ticker));
+  if (!orders.length) return;
+  const tied = {};
+  for (const x of orders) if (x.type === 'BUYING') tied[x.limit.currency] = (tied[x.limit.currency] ?? 0) + x.amount * x.limit.amount;
+  $('burn').append(el('h2', 'Open orders'), ...orders.map(x => el('p',
+    `${x.type === 'BUYING' ? 'Buy' : 'Sell'} ${x.ticker} at ${x.exchange} for ${x.limit.amount.toLocaleString()}: ` +
+    `${(x.initialAmount - x.amount).toLocaleString()} of ${x.initialAmount.toLocaleString()} done`, 'line')));
+  const total = Object.entries(tied).map(([c, n]) => `${Math.round(n).toLocaleString()} ${c}`);
+  if (total.length) $('burn').append(el('p', `Tied up in buy orders: ${total.join(', ')}`, 'hint'));
 }
 
 let opened = false;

@@ -6,6 +6,8 @@
   prun.py value   [--cx CI1]                              what your stock would sell for
   prun.py contracts [--cx CI1]                            open and active contracts, priced
   prun.py trip    [--cx CI1] [--budget 250000]            what to buy on a trip: supplies, plus buildings that pay off
+  prun.py ships                                           where your ships are, when they land and what they carry
+  prun.py orders                                          your open exchange orders against the best price
   prun.py cloud                                           set up reading snapshots from your own S3 bucket
   prun.py plans                                           sync your notes in plans/ with that bucket
 
@@ -297,14 +299,15 @@ def stock(stores):
     return total
 
 
-def project(lines, workers, have, start, now):
+def project(lines, workers, have, start, now, deliveries=()):
     """Estimate stock at `now` from stock at `start` (ms) by playing the production queues forward.
 
     An order takes its inputs when it starts and delivers when it ends. A recurring order goes back to the end
     of the queue. Assumes the first queued order waits for its inputs. Knows nothing about deliveries, trades,
-    new orders or a full store. `workers` is {ticker: use per day}.
+    new orders or a full store. `workers` is {ticker: use per day}. `deliveries` is [(ms, {ticker: amount})].
     """
     have = defaultdict(float, have)
+    coming = sorted(deliveries, key=lambda x: x[0])
     state = []
     for line in lines:
         timed = [o for o in line["orders"] if (o.get("duration") or {}).get("millis")]
@@ -319,6 +322,9 @@ def project(lines, workers, have, start, now):
         })
     t = start
     while True:
+        while coming and coming[0][0] <= t:
+            for ticker, n in coming.pop(0)[1].items():
+                have[ticker] += n
         for line in state:
             while line["queue"] and len(line["running"]) < line["slots"]:
                 order = line["queue"][0]
@@ -330,7 +336,7 @@ def project(lines, workers, have, start, now):
                 if order.get("recurring"):
                     line["queue"].append(order)
                 line["running"].append((t + order["duration"]["millis"], order))
-        end = min([now] + [e for line in state for e, _ in line["running"]])
+        end = min([now] + [e for line in state for e, _ in line["running"]] + [at for at, _ in coming[:1]])
         for ticker, per_day in workers.items():
             have[ticker] = max(0, have[ticker] - per_day * (end - t) / DAY_MS)
         t = end
@@ -373,7 +379,39 @@ def slot_rates(orders):
     return net
 
 
-def base_stock(snap, site_id, when=None):
+STATIONS = {"AI1": "ANT", "CI1": "BEN", "CI2": "ARC", "IC1": "HRT", "NC1": "MOR", "NC2": "HUB"}
+
+
+def place_id(address):
+    return next((x["entity"]["naturalId"] for x in (address or {}).get("lines", []) if x["type"] in ("PLANET", "STATION")), None)
+
+
+def fleet(snap, now):
+    """Where each ship is, or where it is going. A flight that is past its arrival has landed. Same as in extension/burn.js."""
+    out = []
+    for ship in snap.get("ships", {}).values():
+        flight = snap.get("flights", {}).get(ship.get("flightId"))
+        flying = flight["arrival"]["timestamp"] > now if flight else bool(ship.get("flightId"))
+        out.append({
+            "ship": ship,
+            "name": ship.get("name") or ship.get("registration") or "?",
+            "flying": flying,
+            "flight": flight,
+            "address": flight["destination"] if flight else ship.get("address"),
+            "arrival": flight["arrival"]["timestamp"] if flight and flying else None,
+            "hold": snap["stores"].get(ship.get("idShipStore")) or {},
+        })
+    return out
+
+
+def incoming(snap, site_id, now):
+    """Cargo on your ships at this base or flying to it: [(landing time in ms, {ticker: amount})], soonest first."""
+    here = place_id(snap["sites"][site_id]["address"])
+    return sorted(((x["arrival"] or now, stock([x["hold"]])) for x in fleet(snap, now)
+                   if place_id(x["address"]) == here and (not x["flying"] or x["arrival"])), key=lambda x: x[0])
+
+
+def base_stock(snap, site_id, when=None, deliveries=()):
     """Stock by ticker as saved, and estimated for `when` (ms). Includes supplies already handed to workers."""
     have = stock(s for s in snap["stores"].values() if s["addressableId"] == site_id)
     workers = defaultdict(float)
@@ -386,7 +424,7 @@ def base_stock(snap, site_id, when=None):
     # Stock is live while the game is open, so it is as of the last message of any kind.
     # An old queue can't be lined up with newer stock, so then only worker use is estimated.
     lines = [] if old_production(snap, site_id) else [x for x in snap["production"].values() if x["siteId"] == site_id]
-    return have, project(lines, workers, have, snap["updatedAt"], when) if when else have, workers
+    return have, project(lines, workers, have, snap["updatedAt"], when, deliveries) if when else have, workers
 
 
 def base_burn(snap, site_id, now=None):
@@ -545,10 +583,19 @@ def cmd_burn(args):
             print("  Production data is from an earlier visit, so only worker use is estimated since the snapshot."
                   "\n  Open this base's BS tile in the game for a full estimate.")
         users, made = base_burn(snap, site_id, now)
+        at = now or snap["updatedAt"]
+        deliveries = [((ms - at) / DAY_MS, cargo) for ms, cargo in incoming(snap, site_id, at)]
+        for x in users:
+            coming = [(day, cargo[x["ticker"]]) for day, cargo in deliveries if cargo.get(x["ticker"])]
+            for day, n in coming:
+                if day <= x["days"]:  # only if it lands before the stock runs out
+                    x["days"] += n / x["per_day"]
+            x["soon"] = sum(n for day, n in coming if day <= args.days)
+            x["coming"] = ", ".join(f"{n:.0f} " + (f"in {day:.1f}d" if day else "aboard") for day, n in coming) or "-"
         rows = sorted(users, key=lambda x: x["days"])
         if rows and now:
-            table(["Item", "Use/day", "Saved", "Now (est.)", "Days left"],
-                  [[x["ticker"], f"{x['per_day']:.1f}", f"{x['saved']:.0f}", f"{x['have']:.0f}", f"{x['days']:.1f}"]
+            table(["Item", "Use/day", "Saved", "Now (est.)", "Days left", "On your ships"],
+                  [[x["ticker"], f"{x['per_day']:.1f}", f"{x['saved']:.0f}", f"{x['have']:.0f}", f"{x['days']:.1f}", x["coming"]]
                    for x in rows])
         elif rows:
             table(["Item", "Use/day", "Have", "Days left"],
@@ -556,10 +603,12 @@ def cmd_burn(args):
         if made and now:
             print("Made here, now (est.): " + ", ".join(f"{e:.0f} {t} (saved {s:.0f})" for t, (s, e) in made.items()))
         for x in rows:
-            buy[x["ticker"]] += max(0, math.ceil(args.days * x["per_day"] - x["have"]))
+            buy[x["ticker"]] += max(0, math.ceil(args.days * x["per_day"] - x["have"] - x["soon"]))
         print()
     if now:
-        print("Estimates assume nothing changed since the snapshot: no deliveries, trades or new orders.\n")
+        print("Estimates assume nothing changed since the snapshot: no trades, new orders or unloading.\n")
+    if not snap["loadedAt"].get("ships"):
+        print("Ships are not in the snapshot, so goods in transit are left out.\n")
     lines, total, unpriced = [], 0, []
     for ticker, n in sorted(buy.items()):
         if n:
@@ -686,6 +735,50 @@ def cmd_value(args):
     print(f"Total: {sum(v for _, v in rows):,.0f} at {args.cx} bid prices, ignoring order depth.")
 
 
+def fresh(snap, *kinds):
+    """Says if any of these were loaded before the game last connected."""
+    if any((snap["loadedAt"].get(k) or 0) < (snap["loadedAt"].get("session") or 0) for k in kinds):
+        print("This is from an earlier visit and may have changed.\n")
+
+
+def cmd_ships(args):
+    snap, now = load_snapshot(args.snapshot), time.time() * 1000
+    if not snap["loadedAt"].get("ships"):
+        sys.exit("No ships in the snapshot. With extension 0.8.0 or later, reload APEX or open FLT in the game.")
+    fresh(snap, "ships", "flights")
+    fuel = lambda x, key: sum(stock([snap["stores"].get(x["ship"].get(key)) or {}]).values())
+    rows = []
+    for x in sorted(fleet(snap, now), key=lambda x: (x["arrival"] or 0, x["name"])):
+        lands = time.strftime("%b %d %H:%M", time.localtime(x["arrival"] / 1000)) if x["arrival"] else "?" if x["flying"] else "-"
+        cargo = ", ".join(f"{n:g} {t}" for t, n in stock([x["hold"]]).items()) or "empty"
+        rows.append([x["name"], ("to " if x["flying"] else "at ") + planet(x["address"]), lands, cargo,
+                     f"{fuel(x, 'idStlFuelStore'):.0f}", f"{fuel(x, 'idFtlFuelStore'):.0f}", f"{x['ship'].get('condition') or 0:.0%}"])
+    table(["Ship", "Where", "Lands", "Cargo", "SF", "FF", "Condition"], rows)
+
+
+def cmd_orders(args):
+    snap = load_snapshot(args.snapshot)
+    if not snap["loadedAt"].get("orders"):
+        sys.exit("No exchange orders in the snapshot. With extension 0.8.0 or later, open CXOS in the game.")
+    fresh(snap, "orders")
+    if not snap["orders"]:
+        return print("No open orders.")
+    books = {(r["MaterialTicker"], r["ExchangeCode"]): r for r in fio("/exchange/all", 600)}
+    rows, tied = [], defaultdict(float)
+    for x in sorted(snap["orders"].values(), key=lambda x: (x["exchange"], x["type"], x["ticker"])):
+        buying, limit = x["type"] == "BUYING", x["limit"]["amount"]
+        best = books.get((x["ticker"], x["exchange"]), {}).get("Bid" if buying else "Ask")
+        if buying:
+            tied[x["limit"]["currency"]] += x["amount"] * limit
+        ahead = best and (best > limit if buying else best < limit)
+        rows.append([x["exchange"], "buy" if buying else "sell", x["ticker"], f"{x['initialAmount'] - x['amount']:g} of {x['initialAmount']:g}",
+                     f"{limit:,.2f}", f"{best:,.2f}" if best else "-", "beaten" if ahead else "best"])
+    table(["Exchange", "Side", "Item", "Done", "Your price", "Best price", "Standing"], rows)
+    if tied:
+        print("\nTied up in buy orders: " + ", ".join(f"{n:,.0f} {c}" for c, n in tied.items()))
+    print("\nBest prices are from FIO and can lag. \"best\" can still be behind earlier orders at the same price.")
+
+
 def cmd_trip(args):
     snap, currency = load_snapshot(args.snapshot), CURRENCY.get(args.cx)
     sites = [k for k, s in snap["sites"].items() if args.base.lower() in planet(s["address"]).lower()]
@@ -708,11 +801,28 @@ def cmd_trip(args):
             sys.exit(f"No {currency} balance in the snapshot. Pass --budget, or open FINLA in the game with extension 0.7.0.")
         if (loaded.get("cash") or 0) < (loaded.get("session") or 0):
             print("Your cash balance is from an earlier visit and may have changed.\n")
-    holds = [s for s in snap["stores"].values() if s["type"] == "SHIP_STORE"]
-    ship = max(holds, key=lambda s: s["weightCapacity"], default=None)
-    if not args.cargo and not ship:
+    now = time.time() * 1000
+    ships = [x for x in fleet(snap, now) if x["hold"] and args.ship.lower() in x["name"].lower()]
+    if args.ship and not ships:
+        sys.exit(f"No ship matching {args.ship}. Yours: {', '.join(x['name'] for x in fleet(snap, now)) or 'none in the snapshot'}")
+    # The ship already at the exchange or on its way there, or else the largest one.
+    there = lambda x: place_id(x["address"]) == STATIONS.get(args.cx)
+    ship = max(ships, key=lambda x: (there(x), x["hold"]["weightCapacity"]), default=None)
+    holds = [ship["hold"]] if ship else [s for s in snap["stores"].values() if s["type"] == "SHIP_STORE"]
+    hold = max(holds, key=lambda s: s["weightCapacity"], default=None)
+    if not args.cargo and not hold:
         sys.exit("No ship in the snapshot. Pass --cargo.")
-    max_t, max_m3 = (args.cargo, args.cargo) if args.cargo else (ship["weightCapacity"], ship["volumeCapacity"])
+    max_t, max_m3 = (args.cargo, args.cargo) if args.cargo else (hold["weightCapacity"], hold["volumeCapacity"])
+    arrive, basis = args.arrive, "as you set"
+    if arrive is None:
+        arrive, basis = 2, "a guess: set it with --arrive"
+        flight = ship and ship["flying"] and there(ship) and ship["flight"]
+        if flight and place_id(flight["origin"]) == place_id(site["address"]):
+            out = flight["arrival"]["timestamp"] - flight["departure"]["timestamp"]
+            arrive, basis = (flight["arrival"]["timestamp"] - now + out) / DAY_MS, "if the way back takes as long as the way there"
+    if ship:
+        where = f"{'on its way to' if ship['flying'] else 'at'} {planet(ship['address'])}"
+        print(f"Ship: {ship['name']}, {where}\n")
 
     all_buildings = {b["Ticker"]: b for b in fio("/building/allbuildings", 86400)}
     needs = fio("/global/workforceneeds", 86400)
@@ -738,8 +848,13 @@ def cmd_trip(args):
     upkeeps, _ = upkeep([all_buildings[t] for t in model["kinds"]], needs, books)
     repairs = {t: x[1] for t, x in upkeeps.items()}
 
-    arrival = time.time() * 1000 + args.arrive * DAY_MS
-    _, have, _ = base_stock(snap, site_id, arrival)
+    arrival = now + arrive * DAY_MS
+    deliveries = incoming(snap, site_id, now)
+    _, have, _ = base_stock(snap, site_id, arrival, deliveries)
+    for at, cargo in deliveries:
+        if arrival < at <= arrival + args.days * DAY_MS:
+            for g, n in cargo.items():
+                have[g] += n
 
     def shop(extra, days):
         """The shopping list for adding `extra`: its rows, cost, size, and profit per day afterwards."""
@@ -787,6 +902,11 @@ def cmd_trip(args):
                for g, n, top, cost, build in sorted(best["rows"], key=lambda r: (not r[4], -r[3]))])
     print(f"\nTotal {best['cost']:,.0f} {currency}, leaving {budget - best['cost']:,.0f}. "
           f"Cargo {best['t']:.0f} of {max_t:g} t, {best['m3']:.0f} of {max_m3:g} m3.")
+    listed = {r[0] for r in best["rows"]}
+    already = [f"{x['amount']:g} {x['ticker']} at {x['limit']['amount']:,.2f}" for x in snap.get("orders", {}).values()
+               if x["type"] == "BUYING" and x["exchange"] == args.cx and x["ticker"] in listed]
+    if already:
+        print(f"You already have open buy orders there, not subtracted above: {', '.join(already)}.")
     if best["missing"]:
         print(f"Not enough for sale there: {', '.join(best['missing'])}.")
     print(f"Jobs filled: {best['staffed']:.0%}. Profit {best['profit']:,.0f} a day when supplied"
@@ -809,8 +929,8 @@ def cmd_trip(args):
     info = fio(f"/planet/{next(x['entity']['naturalId'] for x in site['address']['lines'] if x['type'] == 'PLANET')}", 86400)
     if not (info["Surface"] and 0.25 <= info["Pressure"] <= 2 and 0.25 <= info["Gravity"] <= 2.5 and -25 <= info["Temperature"] <= 75):
         print("\nThis planet needs extra building materials that are NOT in the list. Check the BRA or BUI screen before buying.")
-    print(f"\nAssumes arrival in {args.arrive:g} days, then {days:g} days of supplies, and that new buildings run what you queue now."
-          "\nLeaves out fees, fuel, goods in transit and the time new workers take to move in. FIO prices can lag.")
+    print(f"\nAssumes the goods reach the base in {arrive:.1f} days ({basis}), then {days:g} days of supplies, and that new buildings run what you queue now."
+          "\nLeaves out fees, fuel and the time new workers take to move in. FIO prices can lag.")
 
 
 def main():
@@ -830,12 +950,17 @@ def main():
             s.add_argument("--days", type=float, default=7, help="days of supplies to cover (default 7)")
         if name == "trip":
             s.add_argument("--budget", type=float, help="what you can spend (default: your cash in that currency)")
-            s.add_argument("--arrive", type=float, default=2, help="days until the goods reach your base (default 2)")
+            s.add_argument("--arrive", type=float, help="days until the goods reach your base (default: from the ship's flight, else 2)")
+            s.add_argument("--ship", default="", help="part of the ship's name (default: the one at or flying to the exchange)")
             s.add_argument("--cargo", type=float, help="cargo limit in t and m3 (default: your largest ship)")
             s.add_argument("--base", default="", help="part of the planet's name, if you have several bases")
             s.add_argument("--no-build", action="store_true", help="supplies only")
         if name == "burn":
             s.add_argument("--as-saved", action="store_true", help="use stock as saved, without estimating it for now")
+    for name, fn in (("ships", cmd_ships), ("orders", cmd_orders)):
+        s = sub.add_parser(name)
+        s.set_defaults(fn=fn)
+        s.add_argument("--snapshot", help="default: newest prun-snapshot*.json in Downloads or snapshots/")
     sub.add_parser("cloud").set_defaults(fn=cmd_cloud)
     sub.add_parser("plans").set_defaults(fn=cmd_plans)
     args = p.parse_args()

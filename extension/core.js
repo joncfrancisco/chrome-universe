@@ -11,7 +11,10 @@ globalThis.PrunLocal = (() => {
     production: {}, // by production line id
     contracts: {}, // by contract id, open and active ones only
     cash: {}, // amount by currency; never the transactions behind it
-    loadedAt: { session: null, sites: null, stores: null, contracts: null, cash: null, workforces: {}, production: {} },
+    ships: {}, // by ship id
+    flights: {}, // by flight id, current ones only
+    orders: {}, // your open exchange orders, by order id
+    loadedAt: { session: null, sites: null, stores: null, contracts: null, cash: null, ships: null, flights: null, orders: null, workforces: {}, production: {} },
   });
 
   const byId = (items, key) => Object.fromEntries(items.map(x => [x[key], x]));
@@ -28,6 +31,26 @@ globalThis.PrunLocal = (() => {
       pick(x, ['id', 'index', 'type', 'party', 'status', 'dependencies', 'deadline', 'deadlineDuration', 'quantity', 'pickedUp',
         'amount', 'weight', 'volume', 'address', 'destination', 'reputationChange', 'interest', 'repayment', 'total'])),
   });
+
+  // Addresses also carry orbits, which are not needed.
+  const slimAddress = a => a && { lines: a.lines.filter(x => x.entity).map(x => ({ type: x.type, entity: pick(x.entity, ['naturalId', 'name']) })) };
+  const slimShip = x => ({
+    ...pick(x, ['id', 'name', 'registration', 'flightId', 'condition', 'idShipStore', 'idStlFuelStore', 'idFtlFuelStore']),
+    address: slimAddress(x.address),
+  });
+  const slimFlight = x => ({
+    ...pick(x, ['id', 'shipId', 'departure', 'arrival']),
+    origin: slimAddress(x.origin),
+    destination: slimAddress(x.destination),
+  });
+  // `amount` is what is still open. Who you traded with is not kept.
+  function putOrder(s, d) {
+    const order = { ...s.orders[d.id], ...pick(d, ['id', 'type', 'amount', 'initialAmount', 'limit', 'status', 'created']) };
+    if (d.exchange) order.exchange = d.exchange.code;
+    if (d.material) order.ticker = d.material.ticker;
+    if (order.status === 'FILLED') delete s.orders[d.id];
+    else s.orders[d.id] = order;
+  }
 
   function dropLines(s, keep) {
     for (const [id, line] of Object.entries(s.production)) if (!keep(line)) delete s.production[id];
@@ -112,6 +135,38 @@ globalThis.PrunLocal = (() => {
         if (x.accountCategory === 'LIQUID_ASSETS' || x.accountType === 1800) s.cash[x.balance.currency] = x.balance.amount;
       }
     },
+    SHIP_SHIPS(s, d) {
+      s.ships = byId(d.ships.map(slimShip), 'id');
+      s.loadedAt.ships = s.updatedAt;
+    },
+    SHIP_DATA(s, d) {
+      (s.ships ??= {})[d.id] = slimShip(d);
+    },
+    SHIP_FLIGHT_FLIGHTS(s, d) {
+      s.flights = byId(d.flights.map(slimFlight), 'id');
+      s.loadedAt.flights = s.updatedAt;
+    },
+    SHIP_FLIGHT_FLIGHT(s, d) {
+      (s.flights ??= {})[d.id] = slimFlight(d);
+    },
+    SHIP_FLIGHT_FLIGHT_ENDED(s, d) {
+      delete s.flights?.[d.id];
+    },
+    COMEX_TRADER_ORDERS(s, d) {
+      s.orders = {};
+      for (const x of d.orders) putOrder(s, x);
+      s.loadedAt.orders = s.updatedAt;
+    },
+    COMEX_TRADER_ORDER_ADDED(s, d) {
+      s.orders ??= {};
+      putOrder(s, d);
+    },
+    COMEX_TRADER_ORDER_UPDATED(s, d) {
+      if (s.orders?.[d.id]) putOrder(s, d);
+    },
+    COMEX_TRADER_ORDER_REMOVED(s, d) {
+      delete s.orders?.[d.orderId];
+    },
     WORKFORCE_WORKFORCES(s, d) {
       s.workforces[d.siteId] = d.workforces;
       s.loadedAt.workforces[d.siteId] = s.updatedAt;
@@ -185,6 +240,8 @@ globalThis.PrunLocal = (() => {
     }));
     return [
       ...bases,
+      { command: 'CXOS', name: 'Exchange orders', parts: { orders: state(s.loadedAt.orders) } },
+      { command: 'FLT', name: 'Ships', parts: { ships: state(s.loadedAt.ships), flights: state(s.loadedAt.flights) } },
       { command: 'FINLA', name: 'Your cash', parts: { cash: state(s.loadedAt.cash) } },
       { command: 'CONTS', name: 'Contracts', parts: { contracts: state(s.loadedAt.contracts) } },
     ];

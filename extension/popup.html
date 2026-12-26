@@ -20,6 +20,7 @@
   .field { display: block; margin-top: 8px; color: #aaa; font-size: 12px; }
   .field input { width: 100%; box-sizing: border-box; margin-top: 2px; padding: 5px; border: 1px solid #555; border-radius: 4px; background: #2a2d30; color: #ddd; font: inherit; }
   a { color: #f7a600; }
+  .line { margin: 2px 0; }
   .hint { margin: 4px 0 0; color: #999; font-size: 12px; }
 </style>
 <h1>PrUn Local</h1>
@@ -30,7 +31,7 @@
   <summary>Tiles for your data screen</summary>
   <p class="hint">Make one screen in APEX with these tiles. Opening it once after the game loads fills in everything below, so you don't have to visit each base.</p>
   <table id="buffers"></table>
-  <p class="hint">Only the BS tiles are needed. Cash and contracts load by themselves; add their tiles only if they say missing or old.</p>
+  <p class="hint">The BS and CXOS tiles are needed. The rest loads by itself; add those tiles only if they say missing or old.</p>
 </details>
 <div class="row"><button id="download">Download snapshot</button><button id="clear" class="quiet">Clear</button></div>
 <label class="setting"><input type="checkbox" id="link"> Link trading tiles</label>

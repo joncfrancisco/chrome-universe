@@ -42,7 +42,36 @@ globalThis.PrunBurn = (() => {
     }
   }
 
-  // [{ ticker, perDay, have, days }], soonest to run out first.
+  const placeOf = address => address?.lines?.find(x => x.type === 'PLANET' || x.type === 'STATION')?.entity;
+
+  // Where each ship is, or where it is going and when it lands. A flight that is past its arrival has landed.
+  function fleet(s, now) {
+    return Object.values(s.ships ?? {}).map(ship => {
+      const flight = s.flights?.[ship.flightId];
+      const flying = flight ? flight.arrival.timestamp > now : !!ship.flightId;
+      const cargo = {};
+      for (const { quantity: q } of s.stores[ship.idShipStore]?.items ?? []) if (q) add(cargo, q.material.ticker, q.amount);
+      return {
+        name: ship.name || ship.registration,
+        flying,
+        place: placeOf(flight?.destination ?? ship.address), // undefined if unknown
+        arrival: flying ? flight?.arrival.timestamp : undefined,
+        cargo,
+      };
+    });
+  }
+
+  // Cargo on your ships at this base or flying to it: [[days from now, { ticker: amount }]], soonest first.
+  function incoming(s, siteId, now) {
+    const here = placeOf(s.sites[siteId]?.address)?.naturalId;
+    return fleet(s, now)
+      .filter(x => here && x.place?.naturalId === here && (!x.flying || x.arrival))
+      .map(x => [x.flying ? (x.arrival - now) / DAY : 0, x.cargo])
+      .sort((a, b) => a[0] - b[0]);
+  }
+
+  // [{ ticker, perDay, have, days, coming }], soonest to run out first. `coming` is [[days from now, amount]].
+  // `days` counts a delivery only if it lands before the stock runs out.
   function base(s, siteId, now) {
     const net = {};
     const workers = {};
@@ -77,11 +106,18 @@ globalThis.PrunBurn = (() => {
     // An old queue can't be lined up with newer stock, so then only worker use is estimated.
     const old = (s.loadedAt.production[siteId] ?? 0) < (s.loadedAt.session || s.loadedAt.sites || 0);
     const est = project(old ? [] : lines, workers, have, s.updatedAt, now);
+    const deliveries = incoming(s, siteId, now);
     return Object.entries(net)
       .filter(([, n]) => n < -0.01)
-      .map(([ticker, n]) => ({ ticker, perDay: -n, have: est[ticker] ?? 0, days: (est[ticker] ?? 0) / -n }))
+      .map(([ticker, n]) => {
+        const have = est[ticker] ?? 0;
+        const coming = deliveries.filter(([, cargo]) => cargo[ticker]).map(([at, cargo]) => [at, cargo[ticker]]);
+        let days = have / -n;
+        for (const [at, amount] of coming) if (at <= days) days += amount / -n;
+        return { ticker, perDay: -n, have, days, coming };
+      })
       .sort((a, b) => a.days - b.days);
   }
 
-  return { base };
+  return { base, fleet };
 })();

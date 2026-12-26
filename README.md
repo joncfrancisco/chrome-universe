@@ -1,6 +1,6 @@
 # PrUn Local
 
-- `extension/` saves your bases, stock, production, workforce, open contracts and cash balance as the game loads them. Read-only. Data stays on your computer unless you set up your own bucket (below).
+- `extension/` saves your bases, stock, production, workforce, open contracts, cash balance, ships and open exchange orders as the game loads them. Read-only. Data stays on your computer unless you set up your own bucket (below).
 - `prun.py` combines that snapshot with public FIO prices. Python 3.9+, no packages.
 
 ## Install the extension
@@ -8,7 +8,7 @@
 1. Go to `chrome://extensions` and turn on **Developer mode**.
 2. Click **Load unpacked** and pick the `extension` folder.
 3. Reload APEX in the browser (not the Steam client).
-4. In the extension popup, expand **Tiles for your data screen** and make one APEX screen with a `BS <planet>` tile for each base it lists. Cash (`FINLA`) and contracts (`CONTS`) load by themselves, so add those only if the popup says they are missing. Open that screen once each time the game loads. The popup shows anything still missing.
+4. In the extension popup, expand **Tiles for your data screen** and make one APEX screen with a `BS <planet>` tile for each base it lists, plus `CXOS` for your exchange orders. Ships (`FLT`), cash (`FINLA`) and contracts (`CONTS`) load by themselves, so add those only if the popup says they are missing. Open that screen once each time the game loads. The popup shows anything still missing.
 5. The extension then saves `prun-snapshot-auto.json` to Chrome's download folder by itself, at most every 5 minutes, replacing the last copy. In Chrome settings > Downloads, "Ask where to save each file" must be off.
 6. To save by hand instead, click the extension icon. When nothing says "missing", click **Download snapshot**.
 
@@ -48,21 +48,25 @@ Off by default. The extension can copy each auto-save to a private S3 bucket you
     python3 prun.py value --cx CI1
     python3 prun.py contracts --cx CI1
     python3 prun.py trip --cx AI1 --budget 250000
+    python3 prun.py ships
+    python3 prun.py orders
 
 The popup shows the same days left as `burn`, without prices.
 
-`trip` plans one trip to an exchange: supplies for a week (`--days`), plus the new buildings and housing that earn the most within your budget, cargo space and base area. Without `--budget` it uses your saved cash. It only suggests buildings that pay back within 30 days. `--no-build` lists supplies only, `--base` picks a base if you have several, and `--arrive` sets how many days until the goods reach it.
+`trip` plans one trip to an exchange: supplies for a week (`--days`), plus the new buildings and housing that earn the most within your budget, cargo space and base area. Without `--budget` it uses your saved cash. It only suggests buildings that pay back within 30 days. `--no-build` lists supplies only, `--base` picks a base if you have several, and `--ship` picks a ship; otherwise it takes the one at the exchange or flying there. `--arrive` sets how many days until the goods reach the base. Without it, a ship flying there from that base is assumed to take as long on the way back, and anything else is taken as 2 days.
 
-`burn`, `value`, `contracts` and `trip` read the `prun-snapshot*.json` with the newest game data from your Downloads folder, `snapshots/` here, or your bucket if set up.
+`burn`, `trip` and the popup count cargo on your ships that are at the base or flying to it. `orders` compares your open orders with the best price.
+
+All of these except `recipes` read the `prun-snapshot*.json` with the newest game data from your Downloads folder, `snapshots/` here, or your bucket if set up.
 
 ## Limits
 
 - Recipe profit includes worker supplies and repairs (every 90 days, rocky planet), but not shipping, fees or housing. It assumes 100% efficiency.
 - `burn` estimates stock for right now by playing your production queue forward from the snapshot. It can't see deliveries, trades or new orders since then. Use `--as-saved` for the stock as saved.
-- `burn` ignores goods on ships in transit.
+- Cargo on your ships counts for a base if the ship is there or flying to it, even if you mean to sell it elsewhere. Goods bought but still at an exchange don't count.
 - `contracts` compares what is still to get and to give at exchange prices, without fuel or penalties. It doesn't price loans, other currencies or unusual conditions. Contracts include your partners' company names, and they are copied to your bucket if you set one up.
-- `trip` only considers more of the production buildings a base already runs, on the recipes you queue now, for one base at a time. It leaves out fees, fuel and goods in transit, and warns if the planet needs special building materials.
-- Your cash balance is saved without the transactions behind it, and is copied to your bucket if you set one up.
+- `trip` only considers more of the production buildings a base already runs, on the recipes you queue now, for one base at a time. It leaves out fees and fuel, mentions your open buy orders without subtracting them, and warns if the planet needs special building materials.
+- Your cash balance is saved without the transactions behind it, and orders without who you traded with. Both, and your ships, are copied to your bucket if you set one up.
 - FIO prices are crowdsourced and can lag.
 - A game update can change the message format and break the extension.
 
