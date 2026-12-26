@@ -20,12 +20,14 @@ Off by default. Turn on **Link trading tiles** in the extension popup, then on a
 
 - Click a material row in a `CX <exchange>` tile: `CXPC`, `CXOB` and `CXPO` switch to that material.
 - Click a row in the `CXL` tile: the `CX` tile switches to that exchange.
+- Type a ticker such as `AL` in the **Ticker** box at the bottom of the game and press Enter: same as clicking its row.
+  It uses the exchange of your pinned `CX` tile, or else the one your other tiles show. Type `AL.CI1` to pick another.
 
 Click the row itself, not its buttons, links or material icon, which keep working as usual. Floating windows never
 change. `CXPO` is left alone, with a notice, if anything is typed in its order form. Orders are never filled in or sent.
 
-One click makes the game load up to three tiles. Refined PrUn's docs report a rule that every action contacting the
-server needs a player click. Whether one click may load three tiles is **not confirmed**, so using this is your call.
+One click or Enter makes the game load up to three tiles. Refined PrUn's docs report a rule that every action contacting the
+server needs a player click. Whether one may load three tiles is **not confirmed**, so using this is your call.
 
 ## Share between computers (optional)
 
@@ -56,7 +58,7 @@ Off by default. The extension can copy each auto-save to a private S3 bucket you
 ## Rule to keep
 
 By default the extension only listens. Linked tiles is the one exception: it is off unless turned on, and acts only on
-a real click. Refined PrUn's contributor docs report a hard rule from the
+a real click or Enter in its ticker box. Refined PrUn's contributor docs report a hard rule from the
 game's developers: no automated server requests without a player click. Don't add any.
 
 Message names, the burn method and tile switching are based on Refined PrUn (MIT): https://github.com/refined-prun/refined-prun.

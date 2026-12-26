@@ -2,9 +2,10 @@
 //
 // Clicking a material row in a docked `CX <exchange>` tile switches the docked CXPC, CXOB and CXPO tiles
 // to that material. Clicking a row in a docked CXL tile switches the docked CX tile to that exchange.
+// Typing a ticker in the box in the game's footer and pressing Enter does the same as clicking its row.
 //
 // Tiles are switched the way you would by hand: gear, type the command, submit. Nothing here touches the
-// game's connection, and nothing runs without a real click (no page load, timer or hover triggers).
+// game's connection, and nothing runs without a real click or Enter (no page load, timer or hover triggers).
 // It never fills in or submits an order.
 //
 // The switching steps are adapted from Refined PrUn (MIT), see THIRD_PARTY_NOTICES.md.
@@ -12,7 +13,9 @@
   const SETTING = 'linkTiles';
   const EXCHANGES = 'AI1|CI1|CI2|IC1|NC1|NC2';
   const TICKER = new RegExp(`^[A-Z0-9]{1,4}\\.(?:${EXCHANGES})$`);
+  const TYPED = new RegExp(`^([A-Z0-9]{1,4})(?:\\.(${EXCHANGES}))?$`);
   const EXCHANGE = new RegExp(`(?<![A-Z0-9.])(?:${EXCHANGES})(?![A-Z0-9])`, 'g');
+  const AT_END = new RegExp(`(?:${EXCHANGES})$`);
   const FOLLOWERS = ['CXPC', 'CXOB', 'CXPO'];
 
   // The game's class names look like "TileFrame__cmd___AbC123". The last part changes between releases.
@@ -23,9 +26,13 @@
   const ROW_LIMIT = `tbody, thead, table, ${cls('TileFrame__body')}, ${FRAME}`;
 
   let enabled = false;
-  chrome.storage.local.get(SETTING).then(x => (enabled = x[SETTING] === true));
+  function setEnabled(value) {
+    enabled = value === true;
+    placeBox();
+  }
+  chrome.storage.local.get(SETTING).then(x => setEnabled(x[SETTING]));
   chrome.storage.onChanged.addListener(changes => {
-    if (changes[SETTING]) enabled = changes[SETTING].newValue === true;
+    if (changes[SETTING]) setEnabled(changes[SETTING].newValue);
   });
 
   // ---------- reading the page ----------
@@ -160,6 +167,7 @@
         if (problems.length) show(problems.join(' '));
       })
       .catch(e => console.warn('[PrUn Local] could not link tiles', e));
+    return queue;
   }
 
   document.addEventListener(
@@ -180,4 +188,58 @@
     },
     true,
   );
+
+  // ---------- ticker box ----------
+
+  // The exchange on screen: the docked CX tile's, or else the one the other tiles show. Undefined if unclear.
+  function shownExchange() {
+    for (const names of [['CX'], FOLLOWERS]) {
+      const found = new Set(names.flatMap(dockedTiles).flatMap(x => commandOf(x).match(AT_END) ?? []));
+      if (found.size) return found.size === 1 ? [...found][0] : undefined;
+    }
+  }
+
+  async function submitTicker(input) {
+    const [, ticker, typedExchange] = input.value.trim().toUpperCase().match(TYPED) ?? [];
+    if (!ticker) return show('Type a ticker such as AL, or AL.CI1 to pick the exchange.');
+    if (!FOLLOWERS.some(x => dockedTiles(x).length)) return show('Pin a CXPC, CXOB or CXPO tile on this screen first.');
+    const exchange = typedExchange ?? shownExchange();
+    if (!exchange) return show(`Which exchange? Type it too, such as ${ticker}.AI1.`);
+    input.select();
+    await link(FOLLOWERS, `${ticker}.${exchange}`);
+    // The game's own command input takes the focus while a tile switches, then disappears.
+    if (input.isConnected && document.activeElement === document.body) input.focus();
+  }
+
+  function makeBox() {
+    const box = Object.assign(document.createElement('label'), { id: 'prun-local-ticker', textContent: 'Ticker ' });
+    box.style.cssText = 'flex:none;align-self:center;margin:0 10px;color:#999;font:11px/1 sans-serif;white-space:nowrap';
+    const input = Object.assign(document.createElement('input'), {
+      type: 'text', maxLength: 8, placeholder: 'AL', autocomplete: 'off', spellcheck: false,
+      title: 'Type a material and press Enter to switch your pinned CXPC, CXOB and CXPO tiles',
+    });
+    input.style.cssText =
+      'width:64px;height:16px;box-sizing:border-box;margin:0;padding:0 4px;border:1px solid #555;border-radius:0;' +
+      'background:#222;color:#f7a600;font:11px/1 sans-serif;text-transform:uppercase';
+    // Keep what is typed here away from the game's own keyboard handling.
+    for (const name of ['keydown', 'keypress', 'keyup']) box.addEventListener(name, e => e.stopPropagation());
+    input.addEventListener('keydown', e => {
+      if (e.key !== 'Enter' || !e.isTrusted || e.repeat || e.isComposing) return;
+      e.preventDefault();
+      if (enabled) submitTicker(input);
+    });
+    box.append(input);
+    return box;
+  }
+
+  // Sits in the game's footer, so it covers nothing. The game may redraw the footer, so check now and then.
+  let box;
+  function placeBox() {
+    if (!enabled) return box?.remove();
+    const foot = document.querySelector(cls('Frame__foot'));
+    if (!foot || box?.parentElement === foot) return;
+    box ??= makeBox();
+    foot.insertBefore(box, foot.lastElementChild);
+  }
+  setInterval(placeBox, 1000);
 })();

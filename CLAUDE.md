@@ -14,6 +14,7 @@ Goal: combine public FIO market data with the user's own base data, kept local.
 - v0.3 (2026-12-25): linked trading tiles, off by default. Works in the live game (2026-12-26): all 10 manual tests passed, including `CXL` clicks and a half-typed order surviving. A first live run failed; the likely cause is a tab left open during an extension update, not confirmed.
 - v0.3.1 (2026-12-26): a tab left open during an extension update keeps a disconnected old script that misses setting changes. It now refuses to switch tiles and asks for a reload, and the popup says when no open tab is connected (`ping` to `content.js`). Tested in a throwaway Chrome, not yet in the live game.
 - v0.4 (2026-12-26): optional sync between computers through the user's own private S3 bucket. Signing matches botocore; upload, retry and fallback tested in a throwaway Chrome against a stand-in for S3. Upload works with a real key from the Mac (2026-12-26); reading with `prun.py` and the PC are not checked yet. The user chose AWS over iCloud. Don't write the bucket name or account ID in this public repo.
+- v0.5 (2026-12-26): ticker box in the game's footer, part of linked tiles and behind the same setting. Works in the live game (user confirmed 2026-12-26), so the footer class `Frame__foot` is right. Edge cases (half-typed order, two exchanges, bad ticker) were tested on a mock page only.
 - Browser: Chrome on both Mac and PC.
 - Published at https://github.com/joncfrancisco/chrome-universe (public). Never commit snapshots or anything else about the user's bases.
 
@@ -32,7 +33,7 @@ Flow: game messages -> extension -> `prun-snapshot*.json` in `~/Downloads` or `s
 
 ## Rules
 
-- The extension only listens. Never send, alter or block game traffic, open screens or click anything. One exception, asked for by the user: `link-tiles.js`, which must stay behind its setting (off by default), act only on a real user click, never touch floating windows, and never fill in or submit an order. Refined PrUn's docs report a hard rule from the game's developers: no automated server requests without a player click. The official terms were not found.
+- The extension only listens. Never send, alter or block game traffic, open screens or click anything. One exception, asked for by the user: `link-tiles.js`, which must stay behind its setting (off by default), act only on a real user click or Enter in its ticker box, never touch floating windows, and never fill in or submit an order. Refined PrUn's docs report a hard rule from the game's developers: no automated server requests without a player click. The official terms were not found.
 - Base data stays on the user's machines and in their own private S3 bucket (approved 2026-12-26, only through `cloud.js`). Do not upload it, to FIO or anywhere else, without asking.
 - Capture only site, storage, warehouse, workforce and production messages. No chat, account or contract data.
 - Prefer deterministic scripts over model calls.
