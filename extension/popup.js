@@ -1,0 +1,56 @@
+const KEY = 'snapshot';
+const $ = id => document.getElementById(id);
+const el = (tag, text, cls) => Object.assign(document.createElement(tag), { textContent: text, className: cls ?? '' });
+
+function row(tag, cells) {
+  const tr = document.createElement('tr');
+  tr.append(...cells.map(c => (Array.isArray(c) ? el(tag, ...c) : el(tag, c))));
+  return tr;
+}
+
+async function render() {
+  const { [KEY]: s, autosave } = await chrome.storage.local.get([KEY, 'autosave']);
+  const sites = Object.values(s?.sites ?? {});
+  $('download').disabled = $('clear').disabled = !s?.updatedAt;
+  const box = $('status');
+  box.replaceChildren();
+  if (!sites.length) {
+    box.append(el('p', 'No base data yet. Open or reload APEX with this extension enabled.'));
+    return;
+  }
+  // Production and workforce only load when their screens are opened, so they can predate this visit.
+  const mark = have => (have ? (have === 'old' ? ['old', 'no'] : ['saved', 'ok']) : ['missing', 'no']);
+  const age = at => at && (at < s.loadedAt.sites ? 'old' : true);
+  const stores = Object.values(s.stores);
+  const table = document.createElement('table');
+  table.append(row('th', ['Base', 'Stock', 'Production', 'Workforce']));
+  let missing = false;
+  for (const site of sites) {
+    const id = site.siteId;
+    const have = [stores.some(x => x.addressableId === id), age(s.loadedAt.production[id]), age(s.loadedAt.workforces[id])];
+    missing ||= have.some(x => x !== true);
+    table.append(row('td', [PrunLocal.planetName(site), ...have.map(mark)]));
+  }
+  box.append(table, el('p', `Last update: ${new Date(s.updatedAt).toLocaleString()}`));
+  if (autosave?.error === 'USER_CANCELED') {
+    box.append(el('p', 'Auto-save is off because a save was cancelled. In Chrome settings > Downloads, turn off "Ask where to save each file", then reload this extension.', 'no'));
+  } else if (autosave?.error) box.append(el('p', `Auto-save failed: ${autosave.error}`, 'no'));
+  else if (autosave?.id) box.append(el('p', `Auto-saved: ${new Date(autosave.at).toLocaleString()}`));
+  else box.append(el('p', 'Auto-save: waiting for the first save.'));
+  if (missing) box.append(el('p', "For anything missing or old, open that base's production or workforce screen in the game.", 'no'));
+}
+
+$('download').onclick = async () => {
+  const { replaceStores, ...s } = (await chrome.storage.local.get(KEY))[KEY];
+  const url = URL.createObjectURL(new Blob([JSON.stringify({ ...s, exportedAt: Date.now() })], { type: 'application/json' }));
+  Object.assign(document.createElement('a'), { href: url, download: 'prun-snapshot.json' }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+};
+$('clear').onclick = async () => {
+  await chrome.storage.local.remove(KEY);
+  render();
+};
+chrome.storage.local.get('linkTiles').then(x => ($('link').checked = x.linkTiles === true));
+$('link').onchange = () => chrome.storage.local.set({ linkTiles: $('link').checked });
+chrome.storage.onChanged.addListener(render);
+render();

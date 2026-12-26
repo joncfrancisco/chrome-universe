@@ -1,0 +1,23 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+  body { width: 320px; margin: 14px; font: 13px/1.45 system-ui, sans-serif; background: #1d1f21; color: #ddd; }
+  h1 { font-size: 14px; margin: 0 0 8px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 4px 6px 4px 0; border-bottom: 1px solid #383b3e; }
+  th { color: #aaa; font-weight: 500; }
+  .ok { color: #7bc97f; } .no { color: #f0a94b; }
+  .row { display: flex; gap: 8px; margin-top: 12px; }
+  button { flex: 1; padding: 7px; border: 0; border-radius: 4px; background: #f7a600; color: #111; font: inherit; font-weight: 600; cursor: pointer; }
+  button.quiet { flex: 0 0 auto; background: #383b3e; color: #ddd; font-weight: 400; }
+  button:disabled { opacity: .4; cursor: default; }
+  .setting { display: block; margin-top: 14px; cursor: pointer; }
+  .hint { margin: 4px 0 0; color: #999; font-size: 12px; }
+</style>
+<h1>PrUn Local</h1>
+<div id="status"></div>
+<div class="row"><button id="download">Download snapshot</button><button id="clear" class="quiet">Clear</button></div>
+<label class="setting"><input type="checkbox" id="link"> Link trading tiles</label>
+<p class="hint">Click a row in a pinned CX tile to switch your pinned CXPC, CXOB and CXPO tiles. Each click makes the game load up to three tiles. It is not confirmed that the game's rules allow this.</p>
+<script src="core.js"></script>
+<script src="popup.js"></script>

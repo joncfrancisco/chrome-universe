@@ -1,0 +1,8 @@
+# Your base data. Never publish it.
+snapshots/
+prun-snapshot*.json
+
+.cache/
+__pycache__/
+.DS_Store
+*.zip

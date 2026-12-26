@@ -1,0 +1,69 @@
+# PrUn Local
+
+Personal tools for the game Prosperous Universe (PrUn, browser client "APEX").
+Goal: combine public FIO market data with the user's own base data, kept local.
+
+## Status (2026-12-25)
+
+- v0.1 built: `extension/` + `prun.py`. See README.md for install and usage.
+- `recipes` runs against live FIO (2026-12-25); all field names matched, no code changes needed.
+- Extension message names and shapes match Refined PrUn's source (commit 0360727).
+- Extension captured a real base in Chrome (2026-12-25); `burn` and `value` read it with no field mismatches. The user confirmed `burn` matches the game's screens for one small Pioneer base.
+- `recipes` profit now includes worker supplies and repairs (2026-12-25). Checked by hand for SME; Pioneer use matches the game.
+- v0.2 (2026-12-25): auto-save and `burn` stock estimate. Auto-save works in the live game; the production estimate matched the real stock exactly after 6.8 hours (ALO, C, O). Worker goods did not move in storage over that time (estimate was 2 lower), so they seem to be taken in batches; timing unknown.
+- v0.3 (2026-12-25): linked trading tiles, off by default. Tested on a fake React screen built from Refined PrUn's class names, **not yet in the live game**. The CXL row markup is a guess.
+- Browser: Chrome on both Mac and PC.
+- Published at https://github.com/joncfrancisco/chrome-universe (public). Never commit snapshots or anything else about the user's bases.
+
+## Layout
+
+- `extension/page-hook.js`: page context. Listens to the game's WebSocket and polling traffic, forwards wanted messages.
+- `extension/core.js`: pure reducer, messages -> snapshot. No browser APIs, testable in Node.
+- `extension/content.js`: saves the snapshot to `chrome.storage.local`.
+- `extension/background.js`: auto-saves the snapshot as `prun-snapshot-auto.json` in Chrome's download folder, at most every 5 minutes. Stops if a save dialog is cancelled. Hides Chrome's download pop-up only during its own save (`downloads.ui`) and removes its entry from the download list.
+- `extension/link-tiles.js`: linked trading tiles. Switches tiles through the gear and command input, not by dispatching messages: the socket hook only listens, and dispatching would mean wrapping the game's connection and feeding it fake messages.
+- `extension/popup.*`: load status per base, download, clear.
+- `prun.py`: standard library only. Commands `recipes`, `burn`, `value`. Caches FIO in `.cache/`.
+
+Flow: game messages -> extension -> `prun-snapshot*.json` in `~/Downloads` or `snapshots/` -> `prun.py` + FIO prices.
+
+## Rules
+
+- The extension only listens. Never send, alter or block game traffic, open screens or click anything. One exception, asked for by the user: `link-tiles.js`, which must stay behind its setting (off by default), act only on a real user click, never touch floating windows, and never fill in or submit an order. Refined PrUn's docs report a hard rule from the game's developers: no automated server requests without a player click. The official terms were not found.
+- Base data stays on this machine. Do not upload it, to FIO or anywhere else, without asking.
+- Capture only site, storage, warehouse, workforce and production messages. No chat, account or contract data.
+- Prefer deterministic scripts over model calls.
+
+## Facts
+
+FIO (community-run, crowdsourced, can lag): `https://rest.fnar.net`, docs at https://doc.fnar.net/
+- `/exchange/all`: MaterialTicker, ExchangeCode, Ask, Bid, Supply, Demand, PriceAverage, MMBuy, MMSell. Ask/Bid can be null.
+- `/recipes/allrecipes`: BuildingTicker, RecipeName, Inputs/Outputs [{Ticker, Amount}], TimeMs. Some entries have empty Inputs and Outputs.
+- `/building/allbuildings`: AreaCost, BuildingCosts, Pioneers, Settlers, Technicians, Engineers, Scientists (checked live). BuildingCosts leaves out planet-specific materials such as MCG.
+- `/global/workforceneeds`: WorkforceType, Needs [{MaterialTicker, Amount}], per 100 workers per day.
+
+Game traffic: Socket.IO. Events are `42["event",{messageType,payload}]`; polling packets are split by `\x1e`. `ACTION_COMPLETED` wraps another message in `payload.message`.
+
+Burn method (from Refined PrUn): per line, sum(order amount) x capacity / sum(queued order duration). Add workforce `unitsPerInterval` per day. Skip tiers with population <= 1 or capacity 0.
+
+Stock estimate (`project` in `prun.py`): plays each line's queue forward from `updatedAt`. If production data predates the current game session (`loadedAt.production` < `loadedAt.sites`), only worker use is estimated. Assumed, not confirmed in the game: queued orders run in list order, and the first one blocks the rest while its inputs are missing.
+
+Repair method (from https://pct.fnar.net/building-degradation/): per material, amount - floor(amount x (180 - days) / 180). Only production and resource buildings need repairs. `recipes` assumes a repair every 90 days and 4 MCG per area (rocky planet; checked against one real base).
+
+## Known gaps
+
+- `recipes` ignores shipping, fees, housing, actual efficiency, output lost as buildings wear, and extra materials on non-rocky or extreme planets. It has no extraction recipes (FIO lists them empty).
+- `burn` ignores goods in transit.
+- No tests in this folder. The first version was checked with puppeteer-core plus a local socket.io server.
+
+## Next
+
+Live check and recipe costs done 2026-12-25. Next:
+   - A: local MCP server exposing the snapshot and prices to Claude, read-only.
+
+## References
+
+- Refined PrUn (MIT), message types and burn logic: https://github.com/refined-prun/refined-prun
+  - Types: `src/infrastructure/prun-api/data/*.types.d.ts`. Burn: `src/core/burn.ts`.
+  - Its `XIT DATA` has a local read-only agent connection (`docs/data-catalog.md`), a possible alternative to our extension.
+- prun-mcp (MIT), public data only: https://github.com/hyposcaler-bot/prun-mcp

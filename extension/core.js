@@ -1,0 +1,135 @@
+// Turns game messages into one snapshot of your company. No browser APIs, so it is testable.
+globalThis.PrunLocal = (() => {
+  const empty = () => ({
+    format: 'prun-local',
+    version: 1,
+    updatedAt: null,
+    sites: {}, // by siteId
+    stores: {}, // by store id
+    warehouses: {}, // by warehouseId
+    workforces: {}, // by siteId
+    production: {}, // by production line id
+    loadedAt: { sites: null, stores: null, workforces: {}, production: {} },
+  });
+
+  const byId = (items, key) => Object.fromEntries(items.map(x => [x[key], x]));
+  // buildOptions is a large catalogue of every building, not your data.
+  const slim = ({ buildOptions, ...site }) => site;
+
+  function dropLines(s, keep) {
+    for (const [id, line] of Object.entries(s.production)) if (!keep(line)) delete s.production[id];
+  }
+
+  function editOrders(s, lineId, edit) {
+    const line = s.production[lineId];
+    if (line) line.orders = edit(line.orders ?? []);
+  }
+
+  function editPlatforms(s, siteId, edit) {
+    const site = s.sites[siteId];
+    if (site) site.platforms = edit(site.platforms ?? []);
+  }
+
+  const handlers = {
+    CONNECTED(s) {
+      s.replaceStores = true;
+    },
+    SITE_SITES(s, d) {
+      s.sites = byId(d.sites.map(slim), 'siteId');
+      dropLines(s, line => s.sites[line.siteId]);
+      for (const map of [s.workforces, s.loadedAt.workforces, s.loadedAt.production]) {
+        for (const id of Object.keys(map)) if (!s.sites[id]) delete map[id];
+      }
+      s.loadedAt.sites = s.updatedAt;
+    },
+    SITE_SITE(s, d) {
+      s.sites[d.siteId] = slim(d);
+    },
+    SITE_PLATFORM_BUILT(s, d) {
+      editPlatforms(s, d.siteId, all => [...all.filter(x => x.id !== d.id), d]);
+    },
+    SITE_PLATFORM_UPDATED(s, d) {
+      editPlatforms(s, d.siteId, all => all.map(x => (x.id === d.id ? { ...x, ...d } : x)));
+    },
+    SITE_PLATFORM_REMOVED(s, d) {
+      editPlatforms(s, d.siteId, all => all.filter(x => x.id !== d.platformId));
+    },
+    STORAGE_STORAGES(s, d) {
+      // The first list after connecting is the full one; later ones may be partial.
+      const stores = byId(d.stores, 'id');
+      s.stores = s.replaceStores ? stores : { ...s.stores, ...stores };
+      delete s.replaceStores;
+      s.loadedAt.stores = s.updatedAt;
+    },
+    STORAGE_CHANGE(s, d) {
+      Object.assign(s.stores, byId(d.stores, 'id'));
+      s.loadedAt.stores = s.updatedAt;
+    },
+    STORAGE_REMOVED(s, d) {
+      for (const id of d.storeIds) delete s.stores[id];
+    },
+    WAREHOUSE_STORAGES(s, d) {
+      s.warehouses = byId(d.storages, 'warehouseId');
+    },
+    WAREHOUSE_STORAGE(s, d) {
+      s.warehouses[d.warehouseId] = d;
+    },
+    WAREHOUSE_STORAGE_REMOVED(s, d) {
+      delete s.warehouses[d.warehouseId];
+    },
+    WORKFORCE_WORKFORCES(s, d) {
+      s.workforces[d.siteId] = d.workforces;
+      s.loadedAt.workforces[d.siteId] = s.updatedAt;
+    },
+    WORKFORCE_WORKFORCES_UPDATED(s, d) {
+      handlers.WORKFORCE_WORKFORCES(s, d);
+    },
+    PRODUCTION_PRODUCTION_LINES(s, d) {
+      s.production = byId(d.productionLines, 'id');
+      for (const id of Object.keys(s.sites)) s.loadedAt.production[id] = s.updatedAt;
+      for (const line of d.productionLines) s.loadedAt.production[line.siteId] = s.updatedAt;
+    },
+    PRODUCTION_SITE_PRODUCTION_LINES(s, d) {
+      dropLines(s, line => line.siteId !== d.siteId);
+      Object.assign(s.production, byId(d.productionLines, 'id'));
+      s.loadedAt.production[d.siteId] = s.updatedAt;
+    },
+    PRODUCTION_PRODUCTION_LINE(s, d) {
+      s.production[d.id] = d;
+    },
+    PRODUCTION_PRODUCTION_LINE_ADDED(s, d) {
+      s.production[d.id] = d;
+    },
+    PRODUCTION_PRODUCTION_LINE_UPDATED(s, d) {
+      if (s.production[d.id]) s.production[d.id] = { ...s.production[d.id], ...d };
+    },
+    PRODUCTION_PRODUCTION_LINE_REMOVED(s, d) {
+      delete s.production[d.productionLineId];
+    },
+    PRODUCTION_ORDER_ADDED(s, d) {
+      editOrders(s, d.productionLineId, all => [...all.filter(x => x.id !== d.id), d]);
+    },
+    PRODUCTION_ORDER_UPDATED(s, d) {
+      editOrders(s, d.productionLineId, all => all.map(x => (x.id === d.id ? { ...x, ...d } : x)));
+    },
+    PRODUCTION_ORDER_REMOVED(s, d) {
+      editOrders(s, d.productionLineId, all => all.filter(x => x.id !== d.orderId));
+    },
+  };
+
+  // Returns true if the message was used.
+  function apply(state, type, data, now = Date.now()) {
+    if (!Object.hasOwn(handlers, type)) return false;
+    if (type !== 'CONNECTED') state.updatedAt = now;
+    handlers[type](state, data);
+    return true;
+  }
+
+  function planetName(site) {
+    const e = site.address?.lines?.find(l => l.type === 'PLANET')?.entity;
+    if (!e) return site.siteId;
+    return e.name && e.name !== e.naturalId ? `${e.name} (${e.naturalId})` : e.naturalId;
+  }
+
+  return { empty, apply, planetName };
+})();
