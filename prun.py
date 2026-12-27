@@ -47,6 +47,12 @@ REPAIR_DAYS = 90  # assumed time between repairs; cost per day barely depends on
 FF_PER_PARSEC = 7.2  # with the reactor slider at 100%
 SF_BURN = 0.494  # share of the SF aboard that an approach burns with the STL slider at 100%
 MAP_UNITS_PER_PARSEC = 12  # FIO's distances are in map units
+SHIP_PUSH = 78.45  # m/s2, the limit of a basic hull; this and the next three are for the standard 500 t starter ship
+PARSECS_PER_HOUR = 3.937  # with the reactor slider at 100%
+MIN_REACTOR = 725 / 2400  # the lowest reactor setting its emitters allow
+JUMP_SLOWDOWN = 1.11  # jumps take e^(this x (1 - reactor slider)) times as long; fits SFC at 30%, 50%, 65% and 100%
+GATE_KM = {"planet": 61e6, "station": 14e6}  # typical flight between a jump point and a planet or station; it varies with the orbits
+STATION_SF = 14  # extra SF an approach to a station takes at any slider setting
 MIN_MARGIN = 0.03  # goods to bring back must sell for at least this much more than they cost
 MCG_PER_AREA = 4  # foundation material on a normal rocky planet; FIO's building costs leave it out
 
@@ -69,7 +75,13 @@ def fio(path, max_age):
         print(f"Warning: FIO unreachable, using a copy from {age:.1f} hours ago.", file=sys.stderr)
         return json.loads(file.read_text("utf-8"))
     CACHE.mkdir(exist_ok=True)
-    file.write_text(json.dumps(data), "utf-8")
+    # Swap the finished file in, so another prun.py running now never reads half of it.
+    temp = file.with_suffix(f".{os.getpid()}.tmp")
+    temp.write_text(json.dumps(data), "utf-8")
+    try:
+        temp.replace(file)
+    except PermissionError:  # Windows, while another one has it open: keep that copy
+        temp.unlink()
     return data
 
 
@@ -568,13 +580,32 @@ def return_goods(buy, sell, rate, money, max_t, max_m3, sizes):
     return out
 
 
-def flight_fuel(parsecs, sf_aboard, stl, ftl):
-    """(SF at least, SF at most, FF) for one flight between stations, with the sliders as shares of 1.
+def flight(parsecs, jumps, sf_aboard, stl, ftl, start=None, end=None):
+    """{"sf", "ff", "hours"} for one flight of a standard 500 t starter ship. `start` and `end` are FIO planets,
+    or None for a station.
 
-    Leaving burns up to as much SF as arriving, depending on things FIO doesn't know.
+    Formulas from prun-toolset's flight planner, fitted to seven SFC previews from a planet to two stations.
+    Cargo doesn't matter: this engine pushes a full starter ship to the hull's limit anyway.
     """
-    approach = SF_BURN * stl * sf_aboard
-    return approach, 2 * approach, parsecs * FF_PER_PARSEC * ftl
+    def through_air(planet, landing):
+        thick = planet["Pressure"] or 0
+        thick = max(thick, 0.1) ** -math.log10(2) if landing else thick ** math.log10(2)
+        km, push = planet["Radius"] / 1000 * (0.15 + 0.45 * thick), SHIP_PUSH / 350.11
+        sf = math.ceil(math.sqrt(km / (13.71 * push)))
+        return sf, km / (2 * push * sf) + 2 * sf
+
+    def cruise(km, sf):
+        return 2 * math.sqrt(km / SHIP_PUSH) if km <= 4 * SHIP_PUSH * sf ** 2 else km / (2 * SHIP_PUSH * sf) + 2 * sf
+
+    ftl = max(ftl, MIN_REACTOR)
+    up, landing = through_air(start, False) if start else (0, 0), through_air(end, True) if end else (0, 0)
+    out_km, in_km = (GATE_KM["planet" if x else "station"] for x in (start, end))
+    arriving = SF_BURN * stl * (sf_aboard - up[0])
+    leaving = min(arriving, math.sqrt(out_km / (4 * SHIP_PUSH)))
+    hours = (up[1] + landing[1] + cruise(out_km, leaving) + cruise(in_km, arriving) + 450 * ftl * (jumps - 1)) / 3600
+    jumping = parsecs / PARSECS_PER_HOUR * math.exp(JUMP_SLOWDOWN * (1 - ftl))
+    return {"sf": up[0] + landing[0] + leaving + arriving + (0 if end else STATION_SF), "ff": parsecs * FF_PER_PARSEC * ftl,
+            "hours": hours + jumping}
 
 
 # ---------- trip planner ----------
@@ -1176,6 +1207,7 @@ def cmd_haul(args):
         near = min(CURRENCY, key=lambda cx: len(there[cx]))
         back = dict(zip(CURRENCY, pool.map(lambda cx: route(STATIONS[cx], STATIONS[near]) if cx != near else [], CURRENCY)))
     currency = CURRENCY[near]
+    planet_info = fio(f"/planet/{home}", 7 * 86400)
     rates = currency_rates(currency)
     far = [cx for cx in sorted(CURRENCY, key=lambda cx: len(there[cx])) if cx != near and CURRENCY[cx] in rates]
     books = {cx: prices(cx) for cx in [near] + far}
@@ -1203,13 +1235,17 @@ def cmd_haul(args):
 
     fuel_price = [buy_price(books[near], "SF") or 0, buy_price(books[near], "FF") or 0]
 
-    def fuel(legs):
-        """(lowest cost, highest cost, whether the tanks are big enough for each leg)."""
-        used = [flight_fuel(sum(x), sf, stl, ftl) for x in legs]
-        return (*(sum(x[i] * fuel_price[0] + x[2] * fuel_price[1] for x in used) for i in (0, 1)), all(x[2] <= ff_tank and x[1] <= sf for x in used))
+    def fly(legs):
+        """(fuel cost, hours until the last leg starts, whether the tanks are big enough for each leg)."""
+        # On long legs, use the highest reactor setting up to `ftl` that one tank allows.
+        reach = lambda x: min(ftl, ff_tank / (sum(x) * FF_PER_PARSEC)) if x else ftl
+        used = [flight(sum(x), len(x), sf, stl, reach(x), start, end) for x, start, end in legs]
+        return (sum(x["sf"] * fuel_price[0] + x["ff"] * fuel_price[1] for x in used), sum(x["hours"] for x in used[:-1]),
+                all(x["ff"] <= ff_tank + 1e-6 and x["sf"] <= sf for x in used))
 
     income = lambda cx: sum(sale(full[g, cx]["BuyingOrders"], n)[0] for g, n in cargo.items()) * rates[CURRENCY[cx]]
-    local, short = income(near), fuel([there[near], there[near]])
+    way_home = (there[near], None, planet_info)
+    local, short = income(near), fly([(there[near], planet_info, None), way_home])
     plans = []
     for cx in far:
         money, rate = income(cx), rates[CURRENCY[cx]]
@@ -1220,26 +1256,26 @@ def cmd_haul(args):
         gain = sum(x[3] - x[1] * rate for x in goods_back.values())
         # Only PRO players can trade currencies, so foreign cash that isn't spent there doesn't count as profit.
         left = money / rate - sum(x[1] for x in goods_back.values()) if CURRENCY[cx] != currency else 0
-        trip = fuel([there[cx], back[cx], there[near]])
-        extra = [trip[i] - short[i] for i in (0, 1)]
+        trip = fly([(there[cx], planet_info, None), (back[cx], None, None), way_home])
+        extra = trip[0] - short[0]
+        wait = (trip[1] - short[1]) / 24 * local / args.payback if args.payback else 0
         total = money - local + gain - left * rate
-        plans.append({"cx": cx, "sales": money - local, "gain": gain, "back": goods_back, "left": left, "fuel": extra, "fits": trip[2],
-                      "low": total - extra[1], "high": total - extra[0], "sold": money > 0})
+        plans.append({"cx": cx, "sales": money - local, "gain": gain, "back": goods_back, "left": left, "fuel": extra, "hours": trip[1], "wait": wait,
+                      "fits": trip[2], "profit": total - extra - wait, "sold": money > 0})
 
-    span = lambda a, b: f"{a:,.0f} to {b:,.0f}"
     print(f"From {name} with {', '.join(f'{n:,} {g}' for g, n in cargo.items())}"
           f"{f' in {args.days:g} days' if args.days else ''}, on {ship['name']}.")
-    print(f"Selling at {near} and flying back: {local:,.0f} {currency}, minus {span(*short[:2])} for fuel.\n")
+    print(f"Selling at {near} and flying back: {local:,.0f} {currency}, minus {short[0]:,.0f} for fuel. You have the money in {short[1]:.0f} hours.\n")
     print(f"Compared with that, in {currency}, for {name} > exchange > {near} > {name}:")
-    table(["Exchange", "Jumps", "Better sale", "Goods brought back", "Extra fuel", "Unspent there", "Extra profit"],
-          [[x["cx"], len(there[x["cx"]]) + len(back[x["cx"]]) + len(there[near]), f"{x['sales']:,.0f}", f"{x['gain']:,.0f}", span(*x["fuel"]),
+    table(["Exchange", f"Hours to {near}", "Better sale", "Goods brought back", "Extra fuel", "Cost of waiting", "Unspent there", "Extra profit"],
+          [[x["cx"], f"{x['hours']:.0f}", f"{x['sales']:,.0f}", f"{x['gain']:,.0f}", f"{x['fuel']:,.0f}", f"{x['wait']:,.0f}" if args.payback else "-",
             f"{x['left']:,.0f} {CURRENCY[x['cx']]}" if x["left"] >= 1 else "-",
-            ("no buyers" if not x["sold"] else span(x["low"], x["high"]) if x["fits"] else "not enough fuel aboard")] for x in plans])
+            ("no buyers" if not x["sold"] else f"{x['profit']:,.0f}" if x["fits"] else "not enough fuel aboard")] for x in plans])
     if any(x["left"] >= 1 for x in plans):
         print(f"\nExtra profit counts only the {currency} you bring home, not the unspent money. Changing that into {currency} on FX needs a PRO licence.")
-    good = [x for x in plans if x["fits"] and x["sold"] and x["low"] > 0]
+    good = [x for x in plans if x["fits"] and x["sold"] and x["profit"] > 0]
     if good:
-        best = max(good, key=lambda x: x["low"] + x["high"])
+        best = max(good, key=lambda x: x["profit"])
         cx = best["cx"]
         print(f"\nBest: sell at {cx}" + (f", then buy these there and sell them at {near}:" if best["back"] else ", then fly home."))
         if best["back"]:
@@ -1247,10 +1283,12 @@ def cmd_haul(args):
                   [[g, f"{x[0]:,}", f"{x[2]:,.2f}", f"{x[4]:,.2f}", f"{x[3] - x[1] * rates[CURRENCY[cx]]:,.0f}"]
                    for g, x in sorted(best["back"].items(), key=lambda i: i[1][1] * rates[CURRENCY[cx]] - i[1][3])])
     else:
-        print(f"\nBest: sell at {near}. Nothing further away clearly pays for the extra fuel.")
-    print(f"\nFuel is an estimate from formulas worked out by players, with {sf:,.0f} SF aboard for each flight and the sliders at {args.stl:g}% STL"
-          f" and {args.ftl:g}% reactor.\nLess SF aboard means less burned. Check the real use and flight time in SFC before you go."
-          "\nPrices are FIO's order books now. They can lag and will move while you fly. Leaves out gateway fees, ship wear and lost time.")
+        print(f"\nBest: sell at {near}. Nothing further away clearly pays for the extra fuel{' and time' if args.payback else ''}.")
+    if args.payback:
+        print(f"\nCost of waiting: what the money would earn meanwhile in buildings that pay back in {args.payback:g} days. Not building? Use --payback 0.")
+    print(f"\nFuel and time are estimates for a standard starter ship, from formulas worked out by players and a few SFC previews, with {sf:,.0f} SF aboard for each flight"
+          f" and the sliders at {args.stl:g}% STL and {100 * max(ftl, MIN_REACTOR):.0f}% reactor, or less where the FF tank is too small.\nDistances change with the orbits, so check both in SFC before you go."
+          "\nPrices are FIO's order books now. They can lag and will move while you fly. Leaves out gateways, ship wear and time spent at exchanges.")
 
 
 def cmd_profit(args):
@@ -1330,6 +1368,13 @@ def percent(text):
     return n
 
 
+def payback_days(text):
+    n = float(text)
+    if not 0 <= n < math.inf:
+        raise argparse.ArgumentTypeError("must be 0 or more")
+    return n
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -1375,8 +1420,9 @@ def main(argv=None):
     s.add_argument("--base", default="", help="part of the planet's name, if you have several bases")
     s.add_argument("--ship", default="", help="part of the ship's name (default: the largest one at the base)")
     s.add_argument("--sf", type=float, help="SF aboard at take-off (default: what is in the tank)")
-    s.add_argument("--stl", type=percent, default=25, help="STL fuel slider in percent (default 25)")
-    s.add_argument("--ftl", type=percent, default=25, help="reactor slider in percent (default 25)")
+    s.add_argument("--stl", type=percent, default=5, help="STL fuel slider in percent (default 5)")
+    s.add_argument("--ftl", type=percent, default=65, help="reactor slider in percent (default 65)")
+    s.add_argument("--payback", type=payback_days, default=20, help="days a new building takes to earn back its cost, to price the wait for your money (default 20, 0 = don't)")
     s.add_argument("--snapshot", help="default: newest prun-snapshot*.json in Downloads or snapshots/")
     sub.add_parser("cloud").set_defaults(fn=cmd_cloud)
     sub.add_parser("plans").set_defaults(fn=cmd_plans)

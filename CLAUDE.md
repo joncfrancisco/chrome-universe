@@ -21,8 +21,8 @@ Goal: combine public FIO market data with the user's own base data, kept local.
 - v0.8 (2026-12-26): ships, flights and open exchange orders; `prun.py ships` and `orders`; `burn`, `trip` and the popup count cargo on the way. Message shapes come from Refined PrUn's source. In the live game (2026-12-26) ships and flights load by themselves and orders load with `CXOS`; parked ships read correctly. Flights under way, cargo on ships and filled-in orders were tested with made-up messages only.
 - v0.9 (2026-12-26): `sell`, `profit`, `price`, days left on the extension icon, daily history, and `prun_mcp.py`. `summary` gives the same result in JS and Python on real and made-up snapshots. `sell` and `profit` ran on live data; multi-day profit was checked by hand with made-up days. In Chrome (2026-12-26) the first day's history was saved, matched `prun.py`, and stayed out of the bucket copy. The icon number was tested on a mock page only, since nothing was running low. The MCP server was tested with a script speaking both protocol styles, not from Claude: the user chose not to connect it for now.
 - v0.9.1 (2026-12-27): a game tab left open during an extension update no longer logs "Extension context invalidated" when it tries to save. That tab still saves nothing until APEX is reloaded. Tested in a throwaway Chrome, not yet in the live game.
-- `prun.py haul` (2026-12-26): sell further away and bring goods back, against selling at the closest exchange. Runs on live prices; `return_goods` and `flight_fuel` checked by hand. Since 2026-12-27 it leaves unspent foreign cash out of the profit, because only PRO players can use FX (official handbook); the user's licence is unknown. The fuel formula has not been compared with `SFC` or a real flight yet. No extension change, so it did not change the extension's version.
-- `prun.py plans` (2026-12-26): syncs private notes in `plans/` with the bucket. Works with the real key from the Mac; conflicts tested against a stand-in. Not run on the PC yet.
+- `prun.py haul` (2026-12-26): sell further away and bring goods back, against selling at the closest exchange. Runs on live prices; `return_goods` checked by hand. Since 2026-12-27 it leaves unspent foreign cash out of the profit, because only PRO players can use FX (official handbook); the user's licence is unknown. Since 2026-12-27 it also counts flight time and the cost of waiting for the money. `flight` was fitted to seven `SFC` previews from the user's base to two stations (2026-12-27); a landing at a planet and a real flight have not been compared yet. No extension change, so it did not change the extension's version.
+- `prun.py plans` (2026-12-26): syncs private notes in `plans/` with the bucket. Works with the real key from the Mac; and from the PC (2026-12-27); conflicts tested against a stand-in.
 - Browser: Chrome on both Mac and PC.
 - Published at https://github.com/joncfrancisco/chrome-universe (public). Never commit snapshots or anything else about the user's bases.
 
@@ -70,7 +70,7 @@ Stock estimate (`project` in `prun.py`): plays each line's queue forward from `u
 
 Trip plan (`cmd_trip` in `prun.py`): tries every mix of up to 8 more of each production building the base runs, with 0 to full housing (HB1-HB5, 100 workers each), and keeps the one with the most profit per day minus cost / 30 that fits budget, cargo and area. Purchases walk the exchange's order book. A surplus of something the base also uses is not counted as sold.
 
-Fuel (`flight_fuel`, community formulas, not confirmed here): FF = parsecs x 7.2 x reactor slider. SF = 0.494 x STL slider x SF aboard for arriving, and up to as much again for leaving. FIO's `/systemstars/jumproute/{a}/{b}` gives `Distance` per jump in map units, 12 to a parsec. Take-off and landing on planets burn more; `haul` leaves that out because both plans it compares have one of each.
+Flights (`flight`, formulas from prun-toolset's flight planner, for the standard starter ship only: basic hull, standard engine and reactor, 963 m3): FF = parsecs x 7.2 x reactor slider, with 30% the lowest. SF = 0.494 x STL slider x SF aboard for arriving, the same again for leaving (up to a limit), plus take-off and landing. Cruise time = km / (2 x 78.45 x SF) + 2 x SF seconds. Jumps run at 3.94 parsecs an hour at full reactor. At lower settings they take e^(1.11 x (1 - slider)) times as long, from `SFC` previews at 30%, 50%, 65% and 100%; a published flight that took twice as long at 65% does not apply to this ship. The sliders go down to 1% STL and 30.3% reactor. A charge before each further jump takes 450 s x reactor slider. An approach to a station took 14 SF more than the formula at 5% and 8%, 4 more at 1%. Gateways charge a fee per jump (6,000 AIC or 3,000 CIS seen 2026-12-27) and take 3 to 5 hours each; `haul` ignores them because they cost more than the FF they save. Distances to jump points change with the orbits; `GATE_KM` is typical. FIO's `/systemstars/jumproute/{a}/{b}` gives `Distance` per jump in map units, 12 to a parsec.
 
 Repair method (from https://pct.fnar.net/building-degradation/): per material, amount - floor(amount x (180 - days) / 180). Only production and resource buildings need repairs. `recipes` assumes a repair every 90 days and 4 MCG per area (rocky planet; checked against one real base).
 
@@ -82,9 +82,9 @@ Repair method (from https://pct.fnar.net/building-degradation/): per material, a
 
 ## Next
 
-- Compare `haul`'s fuel estimate with `SFC`.
+- Compare `flight` with `SFC` for a landing at a planet and with less SF aboard.
 - Check `profit` once there are several real days, and the icon number when something runs low.
-- Ideas not started: flag contracts that pay less than the goods are worth, fuel cost in `trip`, flight times.
+- Ideas not started: flag contracts that pay less than the goods are worth, fuel cost and real flight time in `trip`.
 
 ## References
 

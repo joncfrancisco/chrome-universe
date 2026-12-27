@@ -45,11 +45,11 @@ TOOLS = {
         {"goods": {**GOODS, "description": GOODS["description"] + " Default: what the bases make and don't use."}, "days": days("Default 7.")}, []),
     "prun_plan_haul": ("haul", "Haul further away",
         "Whether it pays to sell a base's goods at a more distant exchange and bring goods back to resell at the closest one, "
-        "against simply selling at the closest, with estimated fuel. Says what to buy for the way back. Takes several seconds.",
+        "against simply selling at the closest, with estimated fuel, flight time and the cost of waiting for the money. Says what to buy for the way back. Takes several seconds.",
         {"goods": {**GOODS, "description": GOODS["description"] + " Default: what the base makes and no base uses."},
          "days": days("Leave in this many days, with what the base has by then. Default 3."),
          "sf": number("SF aboard at take-off. Default: what is in the tank. Less burns less.", maximum=100000),
-         "stl": number("STL fuel slider in percent. Default 25.", maximum=100), "ftl": number("Reactor slider in percent. Default 25.", maximum=100),
+         "stl": number("STL fuel slider in percent. Default 5.", maximum=100), "ftl": number("Reactor slider in percent. Default 65.", maximum=100),
          "ship": {"type": "string", "description": "Part of the ship's name. Default: the largest at the base."},
          "base": {"type": "string", "description": "Part of the planet's name. Needed if the user has several bases."}}, []),
     "prun_get_profit": ("profit", "Real earnings",
