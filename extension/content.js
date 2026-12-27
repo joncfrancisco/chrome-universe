@@ -14,6 +14,7 @@ function receive({ type, data }) {
   }
   timer ??= setTimeout(() => {
     timer = undefined;
+    if (!chrome.runtime?.id) return; // the extension was updated; this old copy can't save any more
     chrome.storage.local.set({ [KEY]: state });
   }, 500);
 }
