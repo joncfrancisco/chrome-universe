@@ -1218,10 +1218,12 @@ def cmd_haul(args):
         # A handful of units isn't worth the clicks.
         goods_back = {g: x for g, x in goods_back.items() if x[3] - x[1] * rate >= 500}
         gain = sum(x[3] - x[1] * rate for x in goods_back.values())
+        # Only PRO players can trade currencies, so foreign cash that isn't spent there doesn't count as profit.
+        left = money / rate - sum(x[1] for x in goods_back.values()) if CURRENCY[cx] != currency else 0
         trip = fuel([there[cx], back[cx], there[near]])
         extra = [trip[i] - short[i] for i in (0, 1)]
-        total = money - local + gain
-        plans.append({"cx": cx, "sales": money - local, "gain": gain, "back": goods_back, "fuel": extra, "fits": trip[2],
+        total = money - local + gain - left * rate
+        plans.append({"cx": cx, "sales": money - local, "gain": gain, "back": goods_back, "left": left, "fuel": extra, "fits": trip[2],
                       "low": total - extra[1], "high": total - extra[0], "sold": money > 0})
 
     span = lambda a, b: f"{a:,.0f} to {b:,.0f}"
@@ -1229,9 +1231,12 @@ def cmd_haul(args):
           f"{f' in {args.days:g} days' if args.days else ''}, on {ship['name']}.")
     print(f"Selling at {near} and flying back: {local:,.0f} {currency}, minus {span(*short[:2])} for fuel.\n")
     print(f"Compared with that, in {currency}, for {name} > exchange > {near} > {name}:")
-    table(["Exchange", "Jumps", "Better sale", "Goods brought back", "Extra fuel", "Extra profit"],
+    table(["Exchange", "Jumps", "Better sale", "Goods brought back", "Extra fuel", "Unspent there", "Extra profit"],
           [[x["cx"], len(there[x["cx"]]) + len(back[x["cx"]]) + len(there[near]), f"{x['sales']:,.0f}", f"{x['gain']:,.0f}", span(*x["fuel"]),
+            f"{x['left']:,.0f} {CURRENCY[x['cx']]}" if x["left"] >= 1 else "-",
             ("no buyers" if not x["sold"] else span(x["low"], x["high"]) if x["fits"] else "not enough fuel aboard")] for x in plans])
+    if any(x["left"] >= 1 for x in plans):
+        print(f"\nExtra profit counts only the {currency} you bring home, not the unspent money. Changing that into {currency} on FX needs a PRO licence.")
     good = [x for x in plans if x["fits"] and x["sold"] and x["low"] > 0]
     if good:
         best = max(good, key=lambda x: x["low"] + x["high"])
