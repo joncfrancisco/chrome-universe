@@ -15,7 +15,7 @@ import prun
 
 MODERN = ["2026-07-28"]  # each request names its version
 LEGACY = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]  # starts with `initialize`
-INFO = {"name": "prun_mcp", "title": "PrUn Local", "version": "0.9.0"}
+INFO = {"name": "prun_mcp", "title": "PrUn Local", "version": "0.10.0"}
 INSTRUCTIONS = (
     "The user's own company in the game Prosperous Universe, plus public market prices. Everything is read-only: you can't act "
     "in the game, so tell the user what to do there. Reports begin with the age of the snapshot; if it is old or a report says "
@@ -43,6 +43,15 @@ TOOLS = {
     "prun_compare_sales": ("sell", "Where to sell",
         "Income from selling goods at every exchange, from real buy orders, for the stock now and in `days`. Exchanges are listed closest first.",
         {"goods": {**GOODS, "description": GOODS["description"] + " Default: what the bases make and don't use."}, "days": days("Default 7.")}, []),
+    "prun_plan_haul": ("haul", "Haul further away",
+        "Whether it pays to sell a base's goods at a more distant exchange and bring goods back to resell at the closest one, "
+        "against simply selling at the closest, with estimated fuel. Says what to buy for the way back. Takes several seconds.",
+        {"goods": {**GOODS, "description": GOODS["description"] + " Default: what the base makes and no base uses."},
+         "days": days("Leave in this many days, with what the base has by then. Default 3."),
+         "sf": number("SF aboard at take-off. Default: what is in the tank. Less burns less.", maximum=100000),
+         "stl": number("STL fuel slider in percent. Default 25.", maximum=100), "ftl": number("Reactor slider in percent. Default 25.", maximum=100),
+         "ship": {"type": "string", "description": "Part of the ship's name. Default: the largest at the base."},
+         "base": {"type": "string", "description": "Part of the planet's name. Needed if the user has several bases."}}, []),
     "prun_get_profit": ("profit", "Real earnings",
         "Daily history of cash, goods and buildings, what the user really earned per day, and the estimate for their current bases.",
         {"cx": EXCHANGE, "days": days("How far back to look. Default 14.")}, ["cx"]),

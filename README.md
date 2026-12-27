@@ -50,6 +50,7 @@ Off by default. The extension can copy each auto-save to a private S3 bucket you
     python3 prun.py contracts --cx CI1
     python3 prun.py trip --cx AI1 --budget 250000
     python3 prun.py sell
+    python3 prun.py haul --days 3
     python3 prun.py profit --cx AI1
     python3 prun.py price AL COF
     python3 prun.py ships
@@ -58,6 +59,8 @@ Off by default. The extension can copy each auto-save to a private S3 bucket you
 The popup shows the same days left as `burn`, without prices. When something will run out in under 4 days, the extension icon shows the whole days left, in red below 3.
 
 `sell` compares what every exchange's buy orders would pay for what your bases make, for the stock you have now and what you will have in 7 days (`--days`). Name other goods to check those: `sell ALO RAT`. Income is converted to the closest exchange's currency at recent rates, and jumps are shown next to it.
+
+`haul` checks whether a longer trip pays: sell what the base makes at another exchange, buy goods there that sell for more at your closest exchange, sell those on the way home. It compares that with selling at the closest exchange and flying back, and lists what to buy. It leaves in 3 days (`--days`) with what the base has by then. Fuel uses what is in the ship's tank and 25% sliders; change that with `--sf`, `--stl` and `--ftl`.
 
 `profit` shows what you really earned per day next to an estimate for your bases as they are now. The extension keeps one summary a day (cash, goods, building counts) from the day you install 0.9.0. It is saved in the local auto-save file only, not in your bucket. Each run also keeps the days it has seen in `snapshots/prun-history.json`, ignored by git, so they survive **Clear** or reinstalling the extension.
 
@@ -82,6 +85,7 @@ Then start a new session there and allow the server when asked.
 ## Limits
 
 - `sell` counts selling straight into today's buy orders. It leaves out fuel, travel time and fees, so weigh the extra income against the extra jumps.
+- `haul` estimates fuel with formulas worked out by players ([prun-toolset](https://github.com/EoinCuinn/prun-toolset), [pu-arbitrage](https://github.com/WAL-InteractiveGB/pu-arbitrage)), so check it in `SFC` before flying. It leaves out gateway fees, ship wear, flight time and price changes on the way, and assumes the ship starts at the base. The money for goods to bring back is only what the sale earns.
 - `profit` values every day at today's prices, buildings at the materials they take on a rocky planet. It leaves out wear, and goods in sell orders are missed on days when `CXOS` wasn't loaded. Days you play on another computer show up only if this computer saw that snapshot.
 
 - Recipe profit includes worker supplies and repairs (every 90 days, rocky planet), but not shipping, fees or housing. It assumes 100% efficiency.

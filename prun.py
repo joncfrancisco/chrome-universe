@@ -7,6 +7,7 @@
   prun.py contracts [--cx CI1]                            open and active contracts, priced
   prun.py trip    [--cx CI1] [--budget 250000]            what to buy on a trip: supplies, plus buildings that pay off
   prun.py sell    [AL ...] [--days 7]                     where your goods would sell best, now and in some days
+  prun.py haul    [AL ...] [--days 3]                     is it worth selling further away and bringing goods back?
   prun.py price   AL C                                    prices of a material at every exchange
   prun.py profit  [--cx CI1] [--days 14]                  what you really earned per day, against the estimate
   prun.py ships                                           where your ships are, when they land and what they carry
@@ -42,6 +43,11 @@ CLOUD_OBJECT = "prun-snapshot.json"
 PLANS = Path(__file__).resolve().parent / "plans"  # private notes, also kept under plans/ in the bucket; never commit them
 DAY_MS = 86_400_000
 REPAIR_DAYS = 90  # assumed time between repairs; cost per day barely depends on it
+# Fuel, as worked out by players: https://github.com/EoinCuinn/prun-toolset and https://github.com/WAL-InteractiveGB/pu-arbitrage
+FF_PER_PARSEC = 7.2  # with the reactor slider at 100%
+SF_BURN = 0.494  # share of the SF aboard that an approach burns with the STL slider at 100%
+MAP_UNITS_PER_PARSEC = 12  # FIO's distances are in map units
+MIN_MARGIN = 0.03  # goods to bring back must sell for at least this much more than they cost
 MCG_PER_AREA = 4  # foundation material on a normal rocky planet; FIO's building costs leave it out
 
 
@@ -520,6 +526,57 @@ def summary(snap):
             "orders": (loaded.get("orders") or 0) >= (loaded.get("session") or 0) and bool(loaded.get("orders"))}
 
 
+def made_to_sell(snap):
+    """{material: ids of the bases making it}, for goods that no base uses as an input."""
+    made, used = defaultdict(set), set()
+    for line in snap["production"].values():
+        for o in queued(snap, line):
+            used |= {x["material"]["ticker"] for x in o["inputs"]}
+            for x in o["outputs"]:
+                made[x["material"]["ticker"]].add(line["siteId"])
+    return {g: sites for g, sites in made.items() if g not in used}
+
+
+def return_goods(buy, sell, rate, money, max_t, max_m3, sizes):
+    """What to buy at one exchange and resell at another: {ticker: [number, cost, highest price, income, lowest price]}.
+
+    `buy` and `sell` are {ticker: orders}. `rate` turns the selling currency into the buying one. Takes the best
+    return on the money first, order by order, until the money, the space or the margin runs out.
+    """
+    steps = []
+    for g in buy:
+        asks = [[o["ItemCount"] or math.inf, o["ItemCost"]] for o in sorted(buy[g], key=lambda o: o["ItemCost"])]
+        bids = [[o["ItemCount"] or math.inf, o["ItemCost"]] for o in sorted(sell[g], key=lambda o: -o["ItemCost"])]
+        while asks and bids:
+            margin = bids[0][1] * rate / asks[0][1] - 1
+            if margin < MIN_MARGIN:
+                break
+            n = min(asks[0][0], bids[0][0])
+            steps.append((margin, g, n, asks[0][1], bids[0][1]))
+            for side in (asks, bids):
+                side[0][0] -= n
+                if not side[0][0] > 0:
+                    side.pop(0)
+    out = {}
+    for _, g, n, ask, bid in sorted(steps, key=lambda x: -x[0]):
+        t, m3 = sizes[g]
+        n = math.floor(min(n, money / ask, max_t / t, max_m3 / m3) + 1e-9)
+        if n > 0:
+            money, max_t, max_m3 = money - n * ask, max_t - n * t, max_m3 - n * m3
+            x = out.setdefault(g, [0, 0, 0, 0, bid])
+            out[g] = [x[0] + n, x[1] + n * ask, max(x[2], ask), x[3] + n * bid, min(x[4], bid)]
+    return out
+
+
+def flight_fuel(parsecs, sf_aboard, stl, ftl):
+    """(SF at least, SF at most, FF) for one flight between stations, with the sliders as shares of 1.
+
+    Leaving burns up to as much SF as arriving, depending on things FIO doesn't know.
+    """
+    approach = SF_BURN * stl * sf_aboard
+    return approach, 2 * approach, parsecs * FF_PER_PARSEC * ftl
+
+
 # ---------- trip planner ----------
 
 LEVELS = ["PIONEER", "SETTLER", "TECHNICIAN", "ENGINEER", "SCIENTIST"]
@@ -804,6 +861,13 @@ def cmd_value(args):
     print(f"Total: {sum(v for _, v in rows):,.0f} at {args.cx} bid prices, ignoring order depth.")
 
 
+def pick_base(snap, name):
+    sites = [k for k, s in snap["sites"].items() if name.lower() in planet(s["address"]).lower()]
+    if len(sites) != 1:
+        sys.exit("Pick one base with --base: " + ", ".join(planet(s["address"]) for s in snap["sites"].values()))
+    return sites[0]
+
+
 def fresh(snap, *kinds):
     """Says if any of these were loaded before the game last connected."""
     if any((snap["loadedAt"].get(k) or 0) < (snap["loadedAt"].get("session") or 0) for k in kinds):
@@ -850,10 +914,7 @@ def cmd_orders(args):
 
 def cmd_trip(args):
     snap, currency = load_snapshot(args.snapshot), CURRENCY.get(args.cx)
-    sites = [k for k, s in snap["sites"].items() if args.base.lower() in planet(s["address"]).lower()]
-    if len(sites) != 1:
-        sys.exit("Pick one base with --base: " + ", ".join(planet(s["address"]) for s in snap["sites"].values()))
-    site_id, loaded = sites[0], snap["loadedAt"]
+    site_id, loaded = pick_base(snap, args.base), snap["loadedAt"]
     site = snap["sites"][site_id]
     if any(site_id not in loaded[k] for k in ("production", "workforces")):
         sys.exit("No production or workforce data for that base. Open its BS tile in the game first.")
@@ -1022,9 +1083,7 @@ def cmd_sell(args):
     for k in sites:
         if old_production(snap, k):
             print(f"Production data for {planet(snap['sites'][k]['address'])} is from an earlier visit, so its output isn't counted. Open its BS tile.\n")
-    orders = [o for line in snap["production"].values() for o in queued(snap, line)]
-    used = {x["material"]["ticker"] for o in orders for x in o["inputs"]}
-    goods = [g.upper() for g in args.goods] or sorted({x["material"]["ticker"] for o in orders for x in o["outputs"]} - used)
+    goods = [g.upper() for g in args.goods] or sorted(made_to_sell(snap))
     if not goods:
         sys.exit("Your bases aren't making anything to sell. Name the goods, for example: prun.py sell AL")
     rows = fio("/exchange/all", 600)
@@ -1086,6 +1145,107 @@ def cmd_sell(args):
     print(f"Income is from selling straight into today's buy orders, shown in {currency} at recent exchange rates."
           "\nLeaves out fuel, travel time and fees. A sell order at a higher price can earn more, but may wait. FIO prices can lag."
           "\nFuture amounts count only supplies you already have or have on the way, so production stops when those run out.")
+
+
+def cmd_haul(args):
+    snap, now = load_snapshot(args.snapshot), time.time() * 1000
+    site_id = pick_base(snap, args.base)
+    home, name = place_id(snap["sites"][site_id]["address"]), planet(snap["sites"][site_id]["address"])
+    if site_id not in snap["loadedAt"]["production"] or old_production(snap, site_id):
+        print("Production data for this base is missing or from an earlier visit, so its output isn't counted. Open its BS tile.\n")
+    everything = {r["MaterialTicker"] for r in fio("/exchange/all", 600)}
+    goods = [g.upper() for g in args.goods] or sorted(g for g, sites in made_to_sell(snap).items() if site_id in sites)
+    if not goods:
+        sys.exit("This base isn't making anything to sell. Name the goods, for example: prun.py haul AL")
+    if set(goods) - everything:
+        sys.exit(f"Unknown material: {', '.join(sorted(set(goods) - everything))}")
+    ships = [x for x in fleet(snap, now) if x["hold"] and args.ship.lower() in x["name"].lower()]
+    if not ships:
+        sys.exit("No such ship in the snapshot. Reload APEX or open FLT in the game, or check --ship.")
+    ship = max(ships, key=lambda x: (place_id(x["address"]) == home, x["hold"]["weightCapacity"]))
+    hold, sizes = ship["hold"], {m["Ticker"]: (m["Weight"], m["Volume"]) for m in fio("/material/allmaterials", 86400)}
+    tank = lambda key: snap["stores"].get(ship["ship"].get(key)) or {}
+    sf = args.sf if args.sf is not None else stock([tank("idStlFuelStore")])["SF"]
+    ff_tank = tank("idFtlFuelStore").get("weightCapacity", math.inf) / sizes["FF"][0]
+    stl, ftl = args.stl / 100, args.ftl / 100
+
+    # Distances: from the base to each exchange, and from each exchange to the closest one.
+    route = lambda a, b: [x["Distance"] / MAP_UNITS_PER_PARSEC for x in fio(f"/systemstars/jumproute/{a}/{b}", 7 * 86400)]
+    with ThreadPoolExecutor(6) as pool:
+        there = dict(zip(CURRENCY, pool.map(lambda cx: route(home, STATIONS[cx]), CURRENCY)))
+        near = min(CURRENCY, key=lambda cx: len(there[cx]))
+        back = dict(zip(CURRENCY, pool.map(lambda cx: route(STATIONS[cx], STATIONS[near]) if cx != near else [], CURRENCY)))
+    currency = CURRENCY[near]
+    rates = currency_rates(currency)
+    far = [cx for cx in sorted(CURRENCY, key=lambda cx: len(there[cx])) if cx != near and CURRENCY[cx] in rates]
+    books = {cx: prices(cx) for cx in [near] + far}
+
+    # Goods worth bringing back, by best price only. The order books then decide how many.
+    ideas = {}
+    for cx in far:
+        margin = {g: books[near][g]["Bid"] / (x["Ask"] * rates[CURRENCY[cx]]) - 1 for g, x in books[cx].items()
+                  if x["Ask"] and books[near].get(g, {}).get("Bid") and g in sizes}
+        ideas[cx] = [g for g in sorted(margin, key=lambda g: -margin[g])[:12] if margin[g] >= MIN_MARGIN]
+    wanted = sorted({(g, cx) for g in goods for cx in [near] + far} | {(g, x) for cx in far for g in ideas[cx] for x in (cx, near)})
+    with ThreadPoolExecutor(6) as pool:
+        full = dict(zip(wanted, pool.map(lambda x: fio(f"/exchange/{x[0]}.{x[1]}", 600), wanted)))
+
+    # Load what sells best per tonne at the closest exchange first.
+    landing = [(at, {g: n for g, n in cargo.items() if g not in goods}) for at, cargo in incoming(snap, site_id, now)]
+    have = base_stock(snap, site_id, now + args.days * DAY_MS, landing)[1]
+    cargo, t, m3 = {}, hold["weightCapacity"], hold["volumeCapacity"]
+    for g in sorted(goods, key=lambda g: -(books[near].get(g, {}).get("Bid") or 0) / sizes[g][0]):
+        n = math.floor(min(have[g], t / sizes[g][0], m3 / sizes[g][1]) + 1e-6)
+        if n > 0:
+            cargo[g], t, m3 = n, t - n * sizes[g][0], m3 - n * sizes[g][1]
+    if not cargo:
+        sys.exit(f"{name} will have no {', '.join(goods)} to sell in {args.days:g} days.")
+
+    fuel_price = [buy_price(books[near], "SF") or 0, buy_price(books[near], "FF") or 0]
+
+    def fuel(legs):
+        """(lowest cost, highest cost, whether the tanks are big enough for each leg)."""
+        used = [flight_fuel(sum(x), sf, stl, ftl) for x in legs]
+        return (*(sum(x[i] * fuel_price[0] + x[2] * fuel_price[1] for x in used) for i in (0, 1)), all(x[2] <= ff_tank and x[1] <= sf for x in used))
+
+    income = lambda cx: sum(sale(full[g, cx]["BuyingOrders"], n)[0] for g, n in cargo.items()) * rates[CURRENCY[cx]]
+    local, short = income(near), fuel([there[near], there[near]])
+    plans = []
+    for cx in far:
+        money, rate = income(cx), rates[CURRENCY[cx]]
+        goods_back = return_goods({g: full[g, cx]["SellingOrders"] for g in ideas[cx]}, {g: full[g, near]["BuyingOrders"] for g in ideas[cx]},
+                                  1 / rate, money / rate, hold["weightCapacity"], hold["volumeCapacity"], sizes)
+        # A handful of units isn't worth the clicks.
+        goods_back = {g: x for g, x in goods_back.items() if x[3] - x[1] * rate >= 500}
+        gain = sum(x[3] - x[1] * rate for x in goods_back.values())
+        trip = fuel([there[cx], back[cx], there[near]])
+        extra = [trip[i] - short[i] for i in (0, 1)]
+        total = money - local + gain
+        plans.append({"cx": cx, "sales": money - local, "gain": gain, "back": goods_back, "fuel": extra, "fits": trip[2],
+                      "low": total - extra[1], "high": total - extra[0], "sold": money > 0})
+
+    span = lambda a, b: f"{a:,.0f} to {b:,.0f}"
+    print(f"From {name} with {', '.join(f'{n:,} {g}' for g, n in cargo.items())}"
+          f"{f' in {args.days:g} days' if args.days else ''}, on {ship['name']}.")
+    print(f"Selling at {near} and flying back: {local:,.0f} {currency}, minus {span(*short[:2])} for fuel.\n")
+    print(f"Compared with that, in {currency}, for {name} > exchange > {near} > {name}:")
+    table(["Exchange", "Jumps", "Better sale", "Goods brought back", "Extra fuel", "Extra profit"],
+          [[x["cx"], len(there[x["cx"]]) + len(back[x["cx"]]) + len(there[near]), f"{x['sales']:,.0f}", f"{x['gain']:,.0f}", span(*x["fuel"]),
+            ("no buyers" if not x["sold"] else span(x["low"], x["high"]) if x["fits"] else "not enough fuel aboard")] for x in plans])
+    good = [x for x in plans if x["fits"] and x["sold"] and x["low"] > 0]
+    if good:
+        best = max(good, key=lambda x: x["low"] + x["high"])
+        cx = best["cx"]
+        print(f"\nBest: sell at {cx}" + (f", then buy these there and sell them at {near}:" if best["back"] else ", then fly home."))
+        if best["back"]:
+            table(["Item", "Buy", f"Pay up to ({CURRENCY[cx]})", f"Sell for at least ({currency})", f"Profit ({currency})"],
+                  [[g, f"{x[0]:,}", f"{x[2]:,.2f}", f"{x[4]:,.2f}", f"{x[3] - x[1] * rates[CURRENCY[cx]]:,.0f}"]
+                   for g, x in sorted(best["back"].items(), key=lambda i: i[1][1] * rates[CURRENCY[cx]] - i[1][3])])
+    else:
+        print(f"\nBest: sell at {near}. Nothing further away clearly pays for the extra fuel.")
+    print(f"\nFuel is an estimate from formulas worked out by players, with {sf:,.0f} SF aboard for each flight and the sliders at {args.stl:g}% STL"
+          f" and {args.ftl:g}% reactor.\nLess SF aboard means less burned. Check the real use and flight time in SFC before you go."
+          "\nPrices are FIO's order books now. They can lag and will move while you fly. Leaves out gateway fees, ship wear and lost time.")
 
 
 def cmd_profit(args):
@@ -1158,6 +1318,13 @@ def cmd_profit(args):
           "\nPrices are today's for every day, so price changes alone don't show up as earnings.")
 
 
+def percent(text):
+    n = float(text)
+    if not 0 < n <= 100:
+        raise argparse.ArgumentTypeError("must be above 0 and at most 100")
+    return n
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -1195,6 +1362,16 @@ def main(argv=None):
     s.set_defaults(fn=cmd_sell)
     s.add_argument("goods", nargs="*", help="tickers (default: what your bases make and don't use)")
     s.add_argument("--days", type=float, default=7, help="also count what you make in this many days (default 7)")
+    s.add_argument("--snapshot", help="default: newest prun-snapshot*.json in Downloads or snapshots/")
+    s = sub.add_parser("haul")
+    s.set_defaults(fn=cmd_haul)
+    s.add_argument("goods", nargs="*", help="tickers (default: what the base makes and no base uses)")
+    s.add_argument("--days", type=float, default=3, help="leave in this many days, with what the base has by then (default 3)")
+    s.add_argument("--base", default="", help="part of the planet's name, if you have several bases")
+    s.add_argument("--ship", default="", help="part of the ship's name (default: the largest one at the base)")
+    s.add_argument("--sf", type=float, help="SF aboard at take-off (default: what is in the tank)")
+    s.add_argument("--stl", type=percent, default=25, help="STL fuel slider in percent (default 25)")
+    s.add_argument("--ftl", type=percent, default=25, help="reactor slider in percent (default 25)")
     s.add_argument("--snapshot", help="default: newest prun-snapshot*.json in Downloads or snapshots/")
     sub.add_parser("cloud").set_defaults(fn=cmd_cloud)
     sub.add_parser("plans").set_defaults(fn=cmd_plans)

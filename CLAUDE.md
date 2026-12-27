@@ -20,6 +20,7 @@ Goal: combine public FIO market data with the user's own base data, kept local.
 - v0.7 (2026-12-26): burn table and data-screen tile list in the popup, cash balance, and `prun.py trip`. `burn.js` matches `prun.py` on real snapshots, and `trip` on the morning's snapshot picked the same buildings as a plan worked out by hand. Works in the live game (2026-12-26): one `BS <planet>` tile loads production and workforce; cash, contracts, sites and stock load by themselves within seconds of connecting. Not seen in the game yet: cash updating when money moves.
 - v0.8 (2026-12-26): ships, flights and open exchange orders; `prun.py ships` and `orders`; `burn`, `trip` and the popup count cargo on the way. Message shapes come from Refined PrUn's source. In the live game (2026-12-26) ships and flights load by themselves and orders load with `CXOS`; parked ships read correctly. Flights under way, cargo on ships and filled-in orders were tested with made-up messages only.
 - v0.9 (2026-12-26): `sell`, `profit`, `price`, days left on the extension icon, daily history, and `prun_mcp.py`. `summary` gives the same result in JS and Python on real and made-up snapshots. `sell` and `profit` ran on live data; multi-day profit was checked by hand with made-up days. In Chrome (2026-12-26) the first day's history was saved, matched `prun.py`, and stayed out of the bucket copy. The icon number was tested on a mock page only, since nothing was running low. The MCP server was tested with a script speaking both protocol styles, not from Claude: the user chose not to connect it for now.
+- `prun.py haul` (2026-12-26): sell further away and bring goods back, against selling at the closest exchange. Runs on live prices; `return_goods` and `flight_fuel` checked by hand. The fuel formula has not been compared with `SFC` or a real flight yet. No extension change, so the extension stays at 0.9.0.
 - `prun.py plans` (2026-12-26): syncs private notes in `plans/` with the bucket. Works with the real key from the Mac; conflicts tested against a stand-in. Not run on the PC yet.
 - Browser: Chrome on both Mac and PC.
 - Published at https://github.com/joncfrancisco/chrome-universe (public). Never commit snapshots or anything else about the user's bases.
@@ -36,7 +37,7 @@ Goal: combine public FIO market data with the user's own base data, kept local.
 - `extension/link-tiles.js`: linked trading tiles. Switches tiles through the gear and command input, not by dispatching messages: the socket hook only listens, and dispatching would mean wrapping the game's connection and feeding it fake messages.
 - `extension/popup.*`: burn per base, tiles to load with their status (`buffers` in `core.js`), download, clear.
 - `prun_mcp.py`: MCP server over stdio for Claude, standard library only. Each tool runs one `prun.py` report and returns its text. Supports the 2026-07-28 protocol (version in each request) and the older `initialize` handshake. Keep `cloud`, `plans` and `--snapshot` out of it.
-- `prun.py`: standard library only. Commands `recipes`, `burn`, `value`, `contracts`, `trip`, `sell`, `profit`, `price`, `ships`, `orders`, `cloud`, `plans`. Caches FIO in `.cache/`. Reads the bucket if `cloud.json` exists (git ignores it) and picks the snapshot with the newest `updatedAt`.
+- `prun.py`: standard library only. Commands `recipes`, `burn`, `value`, `contracts`, `trip`, `sell`, `haul`, `profit`, `price`, `ships`, `orders`, `cloud`, `plans`. Caches FIO in `.cache/`. Reads the bucket if `cloud.json` exists (git ignores it) and picks the snapshot with the newest `updatedAt`.
 
 Flow: game messages -> extension -> `prun-snapshot*.json` in `~/Downloads` or `snapshots/` -> `prun.py` + FIO prices.
 
@@ -68,6 +69,8 @@ Stock estimate (`project` in `prun.py`): plays each line's queue forward from `u
 
 Trip plan (`cmd_trip` in `prun.py`): tries every mix of up to 8 more of each production building the base runs, with 0 to full housing (HB1-HB5, 100 workers each), and keeps the one with the most profit per day minus cost / 30 that fits budget, cargo and area. Purchases walk the exchange's order book. A surplus of something the base also uses is not counted as sold.
 
+Fuel (`flight_fuel`, community formulas, not confirmed here): FF = parsecs x 7.2 x reactor slider. SF = 0.494 x STL slider x SF aboard for arriving, and up to as much again for leaving. FIO's `/systemstars/jumproute/{a}/{b}` gives `Distance` per jump in map units, 12 to a parsec. Take-off and landing on planets burn more; `haul` leaves that out because both plans it compares have one of each.
+
 Repair method (from https://pct.fnar.net/building-degradation/): per material, amount - floor(amount x (180 - days) / 180). Only production and resource buildings need repairs. `recipes` assumes a repair every 90 days and 4 MCG per area (rocky planet; checked against one real base).
 
 ## Known gaps
@@ -78,8 +81,9 @@ Repair method (from https://pct.fnar.net/building-degradation/): per material, a
 
 ## Next
 
+- Compare `haul`'s fuel estimate with `SFC`.
 - Check `profit` once there are several real days, and the icon number when something runs low.
-- Ideas not started: flag contracts that pay less than the goods are worth, fuel cost in `sell` and `trip`.
+- Ideas not started: flag contracts that pay less than the goods are worth, fuel cost in `trip`, flight times.
 
 ## References
 
