@@ -74,7 +74,7 @@ All of these except `recipes` and `price` read the `prun-snapshot*.json` with th
 
 `prun_mcp.py` is a local MCP server with those reports as read-only tools, so you can ask things like "what should I buy on my next trip?". Claude starts it when needed. It opens no port, and it can't change anything in the game, your files or your bucket settings.
 
-What a report shows is sent to Claude as part of your conversation, including your cash, stock and contract partners' company names.
+What a report shows is sent to Claude as part of your conversation, including your cash, stock and contract partners' company names and preambles.
 
 To connect it, put this in `.mcp.json` in the folder you use with Claude Code, with your own path (on Windows use `py` and `/` in the path):
 
@@ -91,7 +91,7 @@ Then start a new session there and allow the server when asked.
 - Recipe profit includes worker supplies and repairs (every 90 days, rocky planet), but not shipping, fees or housing. It assumes 100% efficiency.
 - `burn` estimates stock for right now by playing your production queue forward from the snapshot. It can't see deliveries, trades or new orders since then. Use `--as-saved` for the stock as saved.
 - Cargo on your ships counts for a base if the ship is there or flying to it, even if you mean to sell it elsewhere. Goods bought but still at an exchange don't count.
-- `contracts` compares what is still to get and to give at exchange prices, without fuel or penalties. It doesn't price loans, other currencies or unusual conditions. Contracts include your partners' company names, and they are copied to your bucket if you set one up.
+- `contracts` compares what is still to get and to give at exchange prices, without fuel or penalties. It doesn't price loans, other currencies or unusual conditions. Contracts include your partners' company names and the preamble (the note on the contract), and they are copied to your bucket if you set one up.
 - `trip` only considers more of the production buildings a base already runs, on the recipes you queue now, for one base at a time. It leaves out fees and fuel, mentions your open buy orders without subtracting them, and warns if the planet needs special building materials.
 - Your cash balance is saved without the transactions behind it, and orders without who you traded with. Both, and your ships, are copied to your bucket if you set one up.
 - FIO prices are crowdsourced and can lag.

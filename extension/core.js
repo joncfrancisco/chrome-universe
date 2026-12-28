@@ -26,6 +26,7 @@ globalThis.PrunLocal = (() => {
   const pick = (from, keys) => Object.fromEntries(keys.filter(k => from[k] != null).map(k => [k, from[k]]));
   const slimContract = c => ({
     ...pick(c, ['id', 'localId', 'date', 'party', 'status', 'name', 'contractType', 'dueDate', 'extensionDeadline']),
+    preamble: c.preamble ?? null, // null = the game sent none; missing = saved before 0.9.2
     partner: pick(c.partner ?? {}, ['name', 'code', 'countryCode']),
     conditions: (c.conditions ?? []).map(x =>
       pick(x, ['id', 'index', 'type', 'party', 'status', 'dependencies', 'deadline', 'deadlineDuration', 'quantity', 'pickedUp',

@@ -862,6 +862,8 @@ def cmd_contracts(args):
         partner = c["partner"].get("name") or "?"
         code = c["partner"].get("code") or c["partner"].get("countryCode")
         print(f"{c['localId']}  {c.get('name') or ''}  with {partner}{f' ({code})' if code else ''}: {STATUS[c['status']]}")
+        if c.get("preamble"):  # other players write this, so keep it to one line of printable text
+            print('  Preamble: "' + "".join(x if x.isprintable() else " " for x in " ".join(c["preamble"].split())) + '"')
         for x in sorted(c["conditions"], key=lambda x: x["index"]):
             print(f"  {'You ' if x['party'] == c['party'] else 'They'}  {condition_text(x)}")
         get, give, problems = contract_value(c, book, currency)
